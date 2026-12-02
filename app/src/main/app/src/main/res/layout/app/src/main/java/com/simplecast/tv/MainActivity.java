@@ -1,0 +1,323 @@
+package com.simplecast.tv;
+
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
+import android.net.wifi.WifiManager;
+import android.os.Bundle;
+import android.provider.MediaStore;
+import android.provider.Settings;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.ImageButton;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.appcompat.app.AppCompatActivity;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.SocketTimeoutException;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public class MainActivity extends AppCompatActivity {
+
+    private LinearLayout castStatusBar;
+    private ImageView imgCastingThumb;
+    private TextView tvCastingFile, tvCastingTarget;
+    private Button btnStopCast;
+
+    private String connectedTvName = null;
+    private String connectedTvLocation = null;
+    private Uri selectedMediaUri = null;
+    private String selectedMediaType = null;
+
+    private final ExecutorService executorService = Executors.newSingleThreadExecutor();
+
+    private final ActivityResultLauncher<Intent> mediaPickerLauncher =
+            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (result.getResultCode() == RESULT_OK && result.getData() != null) {
+                    Uri uri = result.getData().getData();
+                    if (uri != null) {
+                        selectedMediaUri = uri;
+                        String fileName = getFileNameFromUri(uri);
+                        showCastingBar(fileName);
+
+                        if (connectedTvName != null) {
+                            Toast.makeText(this, "Casting " + fileName + " to " + connectedTvName + " (DLNA)", Toast.LENGTH_SHORT).show();
+                        } else {
+                            Toast.makeText(this, "Selected: " + fileName + " — Tap Cast to pick TV", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                }
+            });
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+
+        ImageButton btnCastTop = findViewById(R.id.btnCastTop);
+        LinearLayout btnVideo = findViewById(R.id.btnVideo);
+        LinearLayout btnPhoto = findViewById(R.id.btnPhoto);
+        LinearLayout btnAudio = findViewById(R.id.btnAudio);
+        LinearLayout btnScreenMirroring = findViewById(R.id.btnScreenMirroring);
+
+        castStatusBar = findViewById(R.id.castStatusBar);
+        imgCastingThumb = findViewById(R.id.imgCastingThumb);
+        tvCastingFile = findViewById(R.id.tvCastingFile);
+        tvCastingTarget = findViewById(R.id.tvCastingTarget);
+        btnStopCast = findViewById(R.id.btnStopCast);
+
+        btnCastTop.setOnClickListener(v -> openCastToDialog());
+
+        btnVideo.setOnClickListener(v -> {
+            selectedMediaType = "video/*";
+            imgCastingThumb.setImageResource(android.R.drawable.ic_media_play);
+            pickMedia("video/*");
+        });
+
+        btnPhoto.setOnClickListener(v -> {
+            selectedMediaType = "image/*";
+            imgCastingThumb.setImageResource(android.R.drawable.ic_menu_gallery);
+            pickMedia("image/*");
+        });
+
+        btnAudio.setOnClickListener(v -> {
+            selectedMediaType = "audio/*";
+            imgCastingThumb.setImageResource(android.R.drawable.ic_lock_silent_mode_off);
+            pickMedia("audio/*");
+        });
+
+        btnScreenMirroring.setOnClickListener(v -> {
+            try {
+                Intent intent = new Intent(Settings.ACTION_CAST_SETTINGS);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+            } catch (Exception e) {
+                startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
+                Toast.makeText(this, "Select Cast / Screen Mirroring from quick settings", Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        btnStopCast.setOnClickListener(v -> {
+            selectedMediaUri = null;
+            castStatusBar.setVisibility(View.GONE);
+            Toast.makeText(this, "Casting stopped", Toast.LENGTH_SHORT).show();
+        });
+    }
+
+    private void pickMedia(String mimeType) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(mimeType);
+        mediaPickerLauncher.launch(intent);
+    }
+
+    private void showCastingBar(String fileName) {
+        castStatusBar.setVisibility(View.VISIBLE);
+        tvCastingFile.setText(fileName);
+        if (connectedTvName != null) {
+            tvCastingTarget.setText(connectedTvName + " • DLNA");
+        } else {
+            tvCastingTarget.setText("Not connected");
+        }
+    }
+
+    private void openCastToDialog() {
+        AlertDialog.Builder builder = new AlertDialog.Builder(this);
+        View dialogView = LayoutInflater.from(this).inflate(R.layout.dialog_cast_to, null);
+        builder.setView(dialogView);
+
+        AlertDialog dialog = builder.create();
+
+        ProgressBar progressSearching = dialogView.findViewById(R.id.progressSearching);
+        TextView tvAvailableTitle = dialogView.findViewById(R.id.tvAvailableTitle);
+        ListView listTvDevices = dialogView.findViewById(R.id.listTvDevices);
+        ImageButton btnRefreshDevices = dialogView.findViewById(R.id.btnRefreshDevices);
+        Button btnCancelCastDialog = dialogView.findViewById(R.id.btnCancelCastDialog);
+
+        List<String> displayDevices = new ArrayList<>();
+        List<String> deviceLocations = new ArrayList<>();
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, displayDevices);
+        listTvDevices.setAdapter(adapter);
+
+        Runnable startScan = () -> {
+            displayDevices.clear();
+            deviceLocations.clear();
+            adapter.notifyDataSetChanged();
+            progressSearching.setVisibility(View.VISIBLE);
+            tvAvailableTitle.setText("Available devices (Searching...)");
+
+            discoverDlnaDevices(foundLabels -> runOnUiThread(() -> {
+                progressSearching.setVisibility(View.GONE);
+                for (String item : foundLabels) {
+                    String[] parts = item.split("\\|\\|", 2);
+                    displayDevices.add(parts[0]);
+                    deviceLocations.add(parts.length > 1 ? parts[1] : "");
+                }
+                tvAvailableTitle.setText("Available device (" + displayDevices.size() + ")");
+                adapter.notifyDataSetChanged();
+            }));
+        };
+
+        btnRefreshDevices.setOnClickListener(v -> startScan.run());
+        btnCancelCastDialog.setOnClickListener(v -> dialog.dismiss());
+
+        listTvDevices.setOnItemClickListener((parent, view, position, id) -> {
+            connectedTvName = displayDevices.get(position);
+            connectedTvLocation = deviceLocations.get(position);
+
+            if (castStatusBar.getVisibility() == View.VISIBLE) {
+                tvCastingTarget.setText(connectedTvName + " • DLNA");
+            }
+            Toast.makeText(this, "Connected to " + connectedTvName, Toast.LENGTH_SHORT).show();
+            dialog.dismiss();
+        });
+
+        dialog.show();
+        startScan.run();
+    }
+
+    private interface ScanCallback {
+        void onScanComplete(List<String> results);
+    }
+
+    private void discoverDlnaDevices(ScanCallback callback) {
+        executorService.execute(() -> {
+            Set<String> uniqueEntries = new HashSet<>();
+            WifiManager.MulticastLock multicastLock = null;
+            DatagramSocket socket = null;
+
+            try {
+                WifiManager wifiManager = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+                if (wifiManager != null) {
+                    multicastLock = wifiManager.createMulticastLock("dlna_lock");
+                    multicastLock.setReferenceCounted(true);
+                    multicastLock.acquire();
+                }
+
+                String ssdpQuery = "M-SEARCH * HTTP/1.1\r\n" +
+                        "HOST: 239.255.255.250:1900\r\n" +
+                        "MAN: \"ssdp:discover\"\r\n" +
+                        "MX: 2\r\n" +
+                        "ST: upnp:rootdevice\r\n\r\n";
+
+                InetAddress group = InetAddress.getByName("239.255.255.250");
+                socket = new DatagramSocket();
+                socket.setSoTimeout(2500);
+
+                byte[] sendData = ssdpQuery.getBytes();
+                DatagramPacket sendPacket = new DatagramPacket(sendData, sendData.length, group, 1900);
+                socket.send(sendPacket);
+
+                long startTime = System.currentTimeMillis();
+                while (System.currentTimeMillis() - startTime < 2600) {
+                    try {
+                        byte[] buf = new byte[2048];
+                        DatagramPacket receivePacket = new DatagramPacket(buf, buf.length);
+                        socket.receive(receivePacket);
+
+                        String response = new String(receivePacket.getData(), 0, receivePacket.getLength());
+                        String location = extractHeader(response, "LOCATION");
+                        String friendlyName = fetchFriendlyName(location);
+
+                        if (friendlyName == null || friendlyName.trim().isEmpty()) {
+                            friendlyName = receivePacket.getAddress().getHostAddress();
+                        }
+
+                        uniqueEntries.add(friendlyName.trim() + "\nDLNA||" + (location != null ? location : ""));
+                    } catch (SocketTimeoutException ignored) {
+                        break;
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (socket != null && !socket.isClosed()) {
+                    socket.close();
+                }
+                if (multicastLock != null && multicastLock.isHeld()) {
+                    multicastLock.release();
+                }
+            }
+
+            callback.onScanComplete(new ArrayList<>(uniqueEntries));
+        });
+    }
+
+    private String extractHeader(String response, String headerName) {
+        String[] lines = response.split("\r\n");
+        for (String line : lines) {
+            if (line.toLowerCase().startsWith(headerName.toLowerCase() + ":")) {
+                return line.substring(headerName.length() + 1).trim();
+            }
+        }
+        return null;
+    }
+
+    private String fetchFriendlyName(String locationUrl) {
+        if (locationUrl == null || !locationUrl.startsWith("http")) return null;
+        try {
+            URL url = new URL(locationUrl);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(url.openStream()));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                sb.append(line);
+            }
+            reader.close();
+
+            String xml = sb.toString();
+            int start = xml.indexOf("<friendlyName>");
+            int end = xml.indexOf("</friendlyName>");
+            if (start != -1 && end != -1 && end > start) {
+                return xml.substring(start + "<friendlyName>".length(), end).trim();
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private String getFileNameFromUri(Uri uri) {
+        String result = null;
+        if ("content".equals(uri.getScheme())) {
+            try (Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int idx = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME);
+                    if (idx != -1) {
+                        result = cursor.getString(idx);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (result == null) {
+            result = uri.getLastPathSegment();
+        }
+        return result != null ? result : "Selected File";
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        executorService.shutdownNow();
+    }
+}
