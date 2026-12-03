@@ -756,11 +756,22 @@ public class MainActivity extends AppCompatActivity {
                         Toast.makeText(this, "Casting " + fileName + " to " + connectedTvName, Toast.LENGTH_SHORT).show();
                     });
                 } else {
-                    runOnUiThread(() -> {
-                        castStatusBar.setVisibility(View.VISIBLE);
-                        tvCastingTarget.setText(connectedTvName + " • Hold");
-                        Toast.makeText(this, "TV format not supported — select another file or tap STOP", Toast.LENGTH_SHORT).show();
-                    });
+                    String fallbackStreamUrl = "http://" + ip + ":" + MEDIA_PORT + "/heavy";
+                    AlternativeStreamHelper.pushFallbackStream(
+                            connectedTvLocation,
+                            fallbackStreamUrl,
+                            fileName,
+                            (ok, msg) -> runOnUiThread(() -> {
+                                castStatusBar.setVisibility(View.VISIBLE);
+                                if (ok) {
+                                    tvCastingTarget.setText(connectedTvName + " • Alt Stream");
+                                    Toast.makeText(this, msg + " — " + fileName, Toast.LENGTH_SHORT).show();
+                                } else {
+                                    tvCastingTarget.setText(connectedTvName + " • Hold");
+                                    Toast.makeText(this, "TV codec/format not supported — tap STOP or pick another", Toast.LENGTH_SHORT).show();
+                                }
+                            })
+                    );
                 }
             } catch (Exception e) {
                 runOnUiThread(() -> {
