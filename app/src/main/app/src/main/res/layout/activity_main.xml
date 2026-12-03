@@ -2,24 +2,24 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#F7F8FA"
+    android:background="#EEF2F6"
     android:orientation="vertical">
 
-    <!-- اوپری بار: صرف Cast بٹن -->
+    <!-- اوپری بار: ماڈرن صاف ہیڈر + Cast بٹن -->
     <RelativeLayout
         android:layout_width="match_parent"
-        android:layout_height="56dp"
-        android:background="#FFFFFF"
-        android:elevation="2dp"
-        android:paddingStart="16dp"
-        android:paddingEnd="16dp">
+        android:layout_height="60dp"
+        android:background="#0F172A"
+        android:elevation="4dp"
+        android:paddingStart="18dp"
+        android:paddingEnd="14dp">
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_centerVertical="true"
-            android:text="TV Cast"
-            android:textColor="#1F2937"
+            android:text="Simple TV Cast"
+            android:textColor="#F8FAFC"
             android:textSize="18sp"
             android:textStyle="bold" />
 
@@ -31,10 +31,11 @@
             android:layout_centerVertical="true"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Cast to TV"
-            android:src="@android:drawable/ic_menu_share" />
+            android:src="@android:drawable/ic_menu_share"
+            android:tint="#38BDF8" />
     </RelativeLayout>
 
-    <!-- درمیان والا حصہ -->
+    <!-- مرکزی حصہ -->
     <ScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -46,99 +47,157 @@
             android:layout_height="wrap_content"
             android:orientation="vertical">
 
-            <!-- Video, Photo, Audio باکس -->
+            <!-- میڈیا بٹنز کارڈ: Video, Photo, Audio, Gallery -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:background="#FFFFFF"
-                android:elevation="2dp"
-                android:gravity="center"
-                android:orientation="horizontal"
-                android:padding="16dp">
+                android:elevation="3dp"
+                android:orientation="vertical"
+                android:padding="14dp">
 
-                <LinearLayout
-                    android:id="@+id/btnVideo"
-                    android:layout_width="0dp"
+                <TextView
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:background="?attr/selectableItemBackground"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:orientation="vertical"
-                    android:padding="8dp">
+                    android:layout_marginBottom="12dp"
+                    android:text="Cast Media"
+                    android:textColor="#0F172A"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
 
-                    <ImageView
-                        android:layout_width="44dp"
-                        android:layout_height="44dp"
-                        android:src="@android:drawable/ic_media_play" />
+                <!-- پہلی قطار: Video اور Photo -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
 
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="Video"
-                        android:textColor="#111827"
-                        android:textSize="14sp"
-                        android:textStyle="bold" />
+                    <LinearLayout
+                        android:id="@+id/btnVideo"
+                        android:layout_width="0dp"
+                        android:layout_height="92dp"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:background="#EFF6FF"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:orientation="vertical"
+                        android:padding="10dp">
+
+                        <ImageView
+                            android:layout_width="32dp"
+                            android:layout_height="32dp"
+                            android:src="@android:drawable/ic_media_play"
+                            android:tint="#2563EB" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="Video"
+                            android:textColor="#1E3A8A"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/btnPhoto"
+                        android:layout_width="0dp"
+                        android:layout_height="92dp"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:background="#ECFDF5"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:orientation="vertical"
+                        android:padding="10dp">
+
+                        <ImageView
+                            android:layout_width="32dp"
+                            android:layout_height="32dp"
+                            android:src="@android:drawable/ic_menu_gallery"
+                            android:tint="#059669" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="Photo"
+                            android:textColor="#065F46"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
                 </LinearLayout>
 
+                <!-- دوسری قطار: Audio اور Gallery -->
                 <LinearLayout
-                    android:id="@+id/btnPhoto"
-                    android:layout_width="0dp"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:background="?attr/selectableItemBackground"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:orientation="vertical"
-                    android:padding="8dp">
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal">
 
-                    <ImageView
-                        android:layout_width="44dp"
-                        android:layout_height="44dp"
-                        android:src="@android:drawable/ic_menu_gallery" />
+                    <LinearLayout
+                        android:id="@+id/btnAudio"
+                        android:layout_width="0dp"
+                        android:layout_height="92dp"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:background="#F5F3FF"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:orientation="vertical"
+                        android:padding="10dp">
 
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="Photo"
-                        android:textColor="#111827"
-                        android:textSize="14sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
+                        <ImageView
+                            android:layout_width="32dp"
+                            android:layout_height="32dp"
+                            android:src="@android:drawable/ic_lock_silent_mode_off"
+                            android:tint="#7C3AED" />
 
-                <LinearLayout
-                    android:id="@+id/btnAudio"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:background="?attr/selectableItemBackground"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:orientation="vertical"
-                    android:padding="8dp">
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="Audio"
+                            android:textColor="#5B21B6"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
 
-                    <ImageView
-                        android:layout_width="44dp"
-                        android:layout_height="44dp"
-                        android:src="@android:drawable/ic_lock_silent_mode_off" />
+                    <LinearLayout
+                        android:id="@+id/btnGallery"
+                        android:layout_width="0dp"
+                        android:layout_height="92dp"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:background="#FFF7ED"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:orientation="vertical"
+                        android:padding="10dp">
 
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="Audio"
-                        android:textColor="#111827"
-                        android:textSize="14sp"
-                        android:textStyle="bold" />
+                        <ImageView
+                            android:layout_width="32dp"
+                            android:layout_height="32dp"
+                            android:src="@android:drawable/ic_menu_camera"
+                            android:tint="#EA580C" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="Gallery"
+                            android:textColor="#9A3412"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- Screen Mirroring باکس -->
+            <!-- Screen Mirroring کارڈ -->
             <LinearLayout
                 android:id="@+id/btnScreenMirroring"
                 android:layout_width="match_parent"
@@ -146,17 +205,19 @@
                 android:layout_marginTop="16dp"
                 android:background="#FFFFFF"
                 android:clickable="true"
-                android:elevation="2dp"
+                android:elevation="3dp"
                 android:focusable="true"
-                android:foreground="?attr/selectableItemBackground"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
                 android:padding="16dp">
 
                 <ImageView
-                    android:layout_width="44dp"
-                    android:layout_height="44dp"
-                    android:src="@android:drawable/ic_menu_slideshow" />
+                    android:layout_width="42dp"
+                    android:layout_height="42dp"
+                    android:background="#E0F2FE"
+                    android:padding="8dp"
+                    android:src="@android:drawable/ic_menu_slideshow"
+                    android:tint="#0284C7" />
 
                 <LinearLayout
                     android:layout_width="0dp"
@@ -169,7 +230,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="Screen Mirroring"
-                        android:textColor="#111827"
+                        android:textColor="#0F172A"
                         android:textSize="16sp"
                         android:textStyle="bold" />
 
@@ -178,16 +239,17 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
                         android:text="Share your phone screen to the TV."
-                        android:textColor="#6B7280"
+                        android:textColor="#475569"
                         android:textSize="13sp" />
                 </LinearLayout>
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text=">"
-                    android:textColor="#9CA3AF"
-                    android:textSize="20sp" />
+                    android:text="›"
+                    android:textColor="#0284C7"
+                    android:textSize="24sp"
+                    android:textStyle="bold" />
             </LinearLayout>
 
         </LinearLayout>
@@ -199,7 +261,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="#FFFFFF"
-        android:elevation="6dp"
+        android:elevation="8dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:padding="12dp"
@@ -226,7 +288,7 @@
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:text="Media file"
-                android:textColor="#111827"
+                android:textColor="#0F172A"
                 android:textSize="14sp"
                 android:textStyle="bold" />
 
@@ -237,7 +299,7 @@
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:text="Not connected"
-                android:textColor="#6B7280"
+                android:textColor="#475569"
                 android:textSize="12sp" />
         </LinearLayout>
 
@@ -245,7 +307,7 @@
             android:id="@+id/btnStopCast"
             android:layout_width="wrap_content"
             android:layout_height="38dp"
-            android:backgroundTint="#EA580C"
+            android:backgroundTint="#DC2626"
             android:text="Stop"
             android:textColor="#FFFFFF"
             android:textSize="12sp" />
