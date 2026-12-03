@@ -273,7 +273,7 @@ public class MainActivity extends AppCompatActivity {
         tvTitle.setText("Media Controls (" + getFileNameFromUri(selectedMediaUri) + ")");
 
         List<String> actions = new ArrayList<>();
-        actions.add("Replay / Play on TV (DLNA Engine)");
+        actions.add("Replay / Play on TV (DLNA HD/4K)");
         actions.add("Pause on TV");
         actions.add("Loop Video: " + (isLoopEnabled ? "ON (Tap to turn OFF)" : "OFF (Tap to turn ON)"));
         actions.add("Inspect Photo (Zoom / Pan)");
@@ -440,13 +440,14 @@ public class MainActivity extends AppCompatActivity {
 
     private void serveMediaSocket(Socket client) {
         try (Socket socket = client) {
-            socket.setSoTimeout(30000);
+            socket.setSoTimeout(45000);
             socket.setKeepAlive(true);
-            socket.setSendBufferSize(262144);
+            socket.setTcpNoDelay(true);
+            socket.setSendBufferSize(524288);
 
             try (BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
                  OutputStream rawOut = socket.getOutputStream();
-                 BufferedOutputStream out = new BufferedOutputStream(rawOut, 262144)) {
+                 BufferedOutputStream out = new BufferedOutputStream(rawOut, 524288)) {
 
                 String requestLine = in.readLine();
                 if (requestLine == null) return;
@@ -505,6 +506,8 @@ public class MainActivity extends AppCompatActivity {
                 }
                 headers.append("Content-Type: ").append(mimeType).append("\r\n");
                 headers.append("Accept-Ranges: bytes\r\n");
+                headers.append("transferMode.dlna.org: Streaming\r\n");
+                headers.append("contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\n");
                 if (bytesToSend > 0) {
                     headers.append("Content-Length: ").append(bytesToSend).append("\r\n");
                 }
@@ -520,7 +523,7 @@ public class MainActivity extends AppCompatActivity {
                                 if (s <= 0) break;
                                 skipped += s;
                             }
-                            byte[] buffer = new byte[262144];
+                            byte[] buffer = new byte[524288];
                             long remaining = bytesToSend > 0 ? bytesToSend : Long.MAX_VALUE;
                             while (remaining > 0) {
                                 int toRead = (int) Math.min(buffer.length, remaining);
@@ -741,13 +744,16 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
 
-                String dlnaProtocol = "http-get:*:" + mime + ":DLNA.ORG_OP=01;DLNA.ORG_CI=0";
+                String upnpClass = mime.startsWith("image/") ? "object.item.imageItem"
+                        : (mime.startsWith("audio/") ? "object.item.audioItem" : "object.item.videoItem");
+                String dlnaProtocol = "http-get:*:" + mime + ":DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000";
                 String streamUrl = "http://" + ip + ":" + MEDIA_PORT + "/media";
                 String metadata = "&lt;DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" " +
                         "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" " +
                         "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"&gt;" +
                         "&lt;item id=\"0\" parentID=\"-1\" restricted=\"1\"&gt;" +
                         "&lt;dc:title&gt;" + escapeXml(fileName) + "&lt;/dc:title&gt;" +
+                        "&lt;upnp:class&gt;" + upnpClass + "&lt;/upnp:class&gt;" +
                         "&lt;res protocolInfo=\"" + escapeXml(dlnaProtocol) + "\"&gt;" + escapeXml(streamUrl) + "&lt;/res&gt;" +
                         "&lt;/item&gt;&lt;/DIDL-Lite&gt;";
 
@@ -791,7 +797,7 @@ public class MainActivity extends AppCompatActivity {
                     runOnUiThread(() -> {
                         castStatusBar.setVisibility(View.VISIBLE);
                         tvCastingTarget.setText(connectedTvName + resInfo + (isLoopEnabled ? " • Loop" : " • DLNA"));
-                        Toast.makeText(this, "DLNA Engine: " + fileName + resInfo, Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "DLNA Casting: " + fileName + resInfo, Toast.LENGTH_SHORT).show();
                     });
                 } else {
                     CastTransportEngine.tryEnhancedCast(
@@ -809,7 +815,7 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     castStatusBar.setVisibility(View.VISIBLE);
-                    Toast.makeText(this, "App DLNA Engine active — tap bar for controls", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "DLNA Engine ready — tap bar for controls", Toast.LENGTH_SHORT).show();
                 });
             }
         });
@@ -847,8 +853,8 @@ public class MainActivity extends AppCompatActivity {
         URL url = new URL(controlUrl);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(7000);
-        conn.setReadTimeout(7000);
+        conn.setConnectTimeout(8000);
+        conn.setReadTimeout(8000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"");
         conn.setRequestProperty("SOAPACTION", soapAction);
