@@ -31,8 +31,7 @@
             android:layout_centerVertical="true"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="Cast to TV"
-            android:src="@android:drawable/ic_menu_share"
-            android:tint="#38BDF8" />
+            android:src="@android:drawable/ic_menu_share" />
     </RelativeLayout>
 
     <!-- مرکزی حصہ -->
@@ -87,8 +86,7 @@
                         <ImageView
                             android:layout_width="32dp"
                             android:layout_height="32dp"
-                            android:src="@android:drawable/ic_media_play"
-                            android:tint="#2563EB" />
+                            android:src="@android:drawable/ic_media_play" />
 
                         <TextView
                             android:layout_width="wrap_content"
@@ -116,8 +114,7 @@
                         <ImageView
                             android:layout_width="32dp"
                             android:layout_height="32dp"
-                            android:src="@android:drawable/ic_menu_gallery"
-                            android:tint="#059669" />
+                            android:src="@android:drawable/ic_menu_gallery" />
 
                         <TextView
                             android:layout_width="wrap_content"
@@ -153,8 +150,7 @@
                         <ImageView
                             android:layout_width="32dp"
                             android:layout_height="32dp"
-                            android:src="@android:drawable/ic_lock_silent_mode_off"
-                            android:tint="#7C3AED" />
+                            android:src="@android:drawable/ic_lock_silent_mode_off" />
 
                         <TextView
                             android:layout_width="wrap_content"
@@ -182,8 +178,7 @@
                         <ImageView
                             android:layout_width="32dp"
                             android:layout_height="32dp"
-                            android:src="@android:drawable/ic_menu_camera"
-                            android:tint="#EA580C" />
+                            android:src="@android:drawable/ic_menu_camera" />
 
                         <TextView
                             android:layout_width="wrap_content"
@@ -216,8 +211,7 @@
                     android:layout_height="42dp"
                     android:background="#E0F2FE"
                     android:padding="8dp"
-                    android:src="@android:drawable/ic_menu_slideshow"
-                    android:tint="#0284C7" />
+                    android:src="@android:drawable/ic_menu_slideshow" />
 
                 <LinearLayout
                     android:layout_width="0dp"
