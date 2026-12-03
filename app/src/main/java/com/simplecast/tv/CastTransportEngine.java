@@ -26,13 +26,15 @@ public class CastTransportEngine {
             String controlUrl = findControlUrl(locationUrl);
             if (controlUrl != null) {
                 String safeUrl = escapeXml(streamUrl);
-                String safeTitle = escapeXml(title != null ? title : "Media");
+                String safeTitle = escapeXml(title != null ? title : "HD Media");
                 String safeMime = escapeXml(mimeType != null ? mimeType : "video/mp4");
 
                 String[] protocolVariants = new String[]{
+                        "http-get:*:" + safeMime + ":DLNA.ORG_PN=AVC_MP4_HP_HD_1080i_60_T;DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000",
+                        "http-get:*:" + safeMime + ":DLNA.ORG_PN=AVC_MP4_MP_HD_1080i_60_T;DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000",
                         "http-get:*:" + safeMime + ":DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000",
-                        "http-get:*:" + safeMime + ":DLNA.ORG_PN=AVC_MP4_MP_HD_1080i_60_T;DLNA.ORG_OP=01;DLNA.ORG_CI=0",
-                        "http-get:*:" + safeMime + ":*"
+                        "http-get:*:video/mp4:*",
+                        "http-get:*:*:*"
                 };
 
                 for (String proto : protocolVariants) {
@@ -42,6 +44,7 @@ public class CastTransportEngine {
                                 "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"&gt;" +
                                 "&lt;item id=\"0\" parentID=\"-1\" restricted=\"1\"&gt;" +
                                 "&lt;dc:title&gt;" + safeTitle + "&lt;/dc:title&gt;" +
+                                "&lt;upnp:class&gt;object.item.videoItem&lt;/upnp:class&gt;" +
                                 "&lt;res protocolInfo=\"" + escapeXml(proto) + "\"&gt;" + safeUrl + "&lt;/res&gt;" +
                                 "&lt;/item&gt;&lt;/DIDL-Lite&gt;";
 
@@ -76,7 +79,7 @@ public class CastTransportEngine {
                                     "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"",
                                     play);
                             if (playCode == 200) {
-                                callback.onComplete(true, "DLNA HD Engine");
+                                callback.onComplete(true, "DLNA HD/4K Casting");
                                 return;
                             }
                         }
@@ -87,11 +90,7 @@ public class CastTransportEngine {
         }
 
         AlternativeStreamHelper.pushFallbackStream(locationUrl, streamUrl, title, (ok, msg) -> {
-            if (ok) {
-                callback.onComplete(true, "App Stream Engine");
-            } else {
-                callback.onComplete(true, "App Stream Ready");
-            }
+            callback.onComplete(ok, ok ? "DLNA Stream Active" : "DLNA Ready");
         });
     }
 
@@ -127,8 +126,8 @@ public class CastTransportEngine {
         URL url = new URL(controlUrl);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(7000);
-        conn.setReadTimeout(7000);
+        conn.setConnectTimeout(8000);
+        conn.setReadTimeout(8000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"");
         conn.setRequestProperty("SOAPACTION", soapAction);
