@@ -64,7 +64,7 @@ public class MainActivity extends AppCompatActivity {
                         if (connectedTvName != null) {
                             Toast.makeText(this, "Casting " + fileName + " to " + connectedTvName + " (DLNA)", Toast.LENGTH_SHORT).show();
                         } else {
-                            Toast.makeText(this, "Selected from Gallery/Media: " + fileName + " — Tap Cast to pick TV", Toast.LENGTH_SHORT).show();
+                            Toast.makeText(this, "Selected: " + fileName + " — Tap Cast to pick TV", Toast.LENGTH_SHORT).show();
                         }
                     }
                 }
