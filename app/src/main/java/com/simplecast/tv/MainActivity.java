@@ -61,7 +61,7 @@ import java.util.regex.Pattern;
 public class MainActivity extends AppCompatActivity {
 
     private static final int MEDIA_PORT = 8080;
-    private static final int STREAM_BUFFER_BYTES = 1048576;
+    private static final int HEAVY_STREAM_BUFFER_BYTES = 2097152;
     private static final long LOOP_CHECK_INTERVAL_MS = 6000L;
 
     private LinearLayout castStatusBar;
@@ -274,7 +274,7 @@ public class MainActivity extends AppCompatActivity {
         tvTitle.setText("Media Controls (" + getFileNameFromUri(selectedMediaUri) + ")");
 
         List<String> actions = new ArrayList<>();
-        actions.add("Replay / Play on TV (DLNA Wide HD/4K)");
+        actions.add("Replay / Play on TV (Heavy DLNA Engine)");
         actions.add("Pause on TV");
         actions.add("Loop Video: " + (isLoopEnabled ? "ON (Tap to turn OFF)" : "OFF (Tap to turn ON)"));
         actions.add("Inspect Photo (Zoom / Pan)");
@@ -387,7 +387,7 @@ public class MainActivity extends AppCompatActivity {
             try {
                 mediaServerSocket = new ServerSocket(MEDIA_PORT);
                 mediaServerSocket.setReuseAddress(true);
-                mediaServerSocket.setReceiveBufferSize(STREAM_BUFFER_BYTES);
+                mediaServerSocket.setReceiveBufferSize(HEAVY_STREAM_BUFFER_BYTES);
                 while (isServerRunning && !mediaServerSocket.isClosed()) {
                     Socket client = mediaServerSocket.accept();
                     executorService.execute(() -> serveMediaSocket(client));
@@ -442,14 +442,14 @@ public class MainActivity extends AppCompatActivity {
 
     private void serveMediaSocket(Socket client) {
         try (Socket socket = client) {
-            socket.setSoTimeout(60000);
+            socket.setSoTimeout(90000);
             socket.setKeepAlive(true);
             socket.setTcpNoDelay(true);
-            socket.setSendBufferSize(STREAM_BUFFER_BYTES);
+            socket.setSendBufferSize(HEAVY_STREAM_BUFFER_BYTES);
 
             try (BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
                  OutputStream rawOut = socket.getOutputStream();
-                 BufferedOutputStream out = new BufferedOutputStream(rawOut, STREAM_BUFFER_BYTES)) {
+                 BufferedOutputStream out = new BufferedOutputStream(rawOut, HEAVY_STREAM_BUFFER_BYTES)) {
 
                 String requestLine = in.readLine();
                 if (requestLine == null) return;
@@ -525,7 +525,7 @@ public class MainActivity extends AppCompatActivity {
                                 if (s <= 0) break;
                                 skipped += s;
                             }
-                            byte[] buffer = new byte[STREAM_BUFFER_BYTES];
+                            byte[] buffer = new byte[HEAVY_STREAM_BUFFER_BYTES];
                             long remaining = bytesToSend > 0 ? bytesToSend : Long.MAX_VALUE;
                             while (remaining > 0) {
                                 int toRead = (int) Math.min(buffer.length, remaining);
@@ -798,8 +798,8 @@ public class MainActivity extends AppCompatActivity {
 
                     runOnUiThread(() -> {
                         castStatusBar.setVisibility(View.VISIBLE);
-                        tvCastingTarget.setText(connectedTvName + resInfo + (isLoopEnabled ? " • Loop" : " • DLNA"));
-                        Toast.makeText(this, "DLNA Wide Casting: " + fileName + resInfo, Toast.LENGTH_SHORT).show();
+                        tvCastingTarget.setText(connectedTvName + resInfo + (isLoopEnabled ? " • Loop" : " • DLNA 2MB"));
+                        Toast.makeText(this, "Heavy DLNA Casting: " + fileName + resInfo, Toast.LENGTH_SHORT).show();
                     });
                 } else {
                     CastTransportEngine.tryEnhancedCast(
@@ -817,7 +817,7 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     castStatusBar.setVisibility(View.VISIBLE);
-                    Toast.makeText(this, "DLNA Wide Engine ready — tap bar for controls", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Heavy DLNA Engine ready — tap bar for controls", Toast.LENGTH_SHORT).show();
                 });
             }
         });
@@ -855,8 +855,8 @@ public class MainActivity extends AppCompatActivity {
         URL url = new URL(controlUrl);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(9000);
-        conn.setReadTimeout(9000);
+        conn.setConnectTimeout(12000);
+        conn.setReadTimeout(12000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"");
         conn.setRequestProperty("SOAPACTION", soapAction);
@@ -874,8 +874,8 @@ public class MainActivity extends AppCompatActivity {
         URL url = new URL(controlUrl);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(5000);
-        conn.setReadTimeout(5000);
+        conn.setConnectTimeout(6000);
+        conn.setReadTimeout(6000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"");
         conn.setRequestProperty("SOAPACTION", soapAction);
