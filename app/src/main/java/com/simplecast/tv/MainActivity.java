@@ -64,7 +64,7 @@ public class MainActivity extends AppCompatActivity {
                         if (connectedTvName != null) {
                             Toast.makeText(this, "Casting " + fileName + " to " + connectedTvName + " (DLNA)", Toast.LENGTH_SHORT).show();
                         } else {
-                            Toast.makeText(this, "Selected: " + fileName + " — Tap Cast to pick TV", Toast.LENGTH_SHORT).show();
+                            Toast.makeText(this, "Selected from Gallery/Media: " + fileName + " — Tap Cast to pick TV", Toast.LENGTH_SHORT).show();
                         }
                     }
                 }
@@ -79,6 +79,7 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout btnVideo = findViewById(R.id.btnVideo);
         LinearLayout btnPhoto = findViewById(R.id.btnPhoto);
         LinearLayout btnAudio = findViewById(R.id.btnAudio);
+        LinearLayout btnGallery = findViewById(R.id.btnGallery);
         LinearLayout btnScreenMirroring = findViewById(R.id.btnScreenMirroring);
 
         castStatusBar = findViewById(R.id.castStatusBar);
@@ -107,6 +108,12 @@ public class MainActivity extends AppCompatActivity {
             pickMedia("audio/*");
         });
 
+        btnGallery.setOnClickListener(v -> {
+            selectedMediaType = "image/* video/*";
+            imgCastingThumb.setImageResource(android.R.drawable.ic_menu_camera);
+            openFullGallery();
+        });
+
         btnScreenMirroring.setOnClickListener(v -> {
             try {
                 Intent intent = new Intent(Settings.ACTION_CAST_SETTINGS);
@@ -130,6 +137,17 @@ public class MainActivity extends AppCompatActivity {
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType(mimeType);
         mediaPickerLauncher.launch(intent);
+    }
+
+    private void openFullGallery() {
+        Intent galleryIntent = new Intent(Intent.ACTION_PICK);
+        galleryIntent.setType("*/*");
+        galleryIntent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/*"});
+        try {
+            mediaPickerLauncher.launch(galleryIntent);
+        } catch (Exception e) {
+            pickMedia("*/*");
+        }
     }
 
     private void showCastingBar(String fileName) {
