@@ -3,6 +3,7 @@ package com.simplecast.tv;
 import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.Intent;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.net.Uri;
 import android.net.wifi.WifiInfo;
@@ -83,7 +84,7 @@ public class MainActivity extends AppCompatActivity {
                         if (connectedTvName != null) {
                             castSelectedMediaToTv(uri, fileName);
                         } else {
-                            openCastToDialog();
+                            Toast.makeText(this, "Selected: " + fileName + " — Tap Cast to pick TV", Toast.LENGTH_SHORT).show();
                         }
                     }
                 }
@@ -152,6 +153,14 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (selectedMediaUri != null && castStatusBar != null) {
+            castStatusBar.setVisibility(View.VISIBLE);
+        }
+    }
+
     private void startMediaEngine() {
         if (isServerRunning) return;
         isServerRunning = true;
@@ -167,6 +176,25 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    private long getMediaLength(Uri uri) {
+        try (AssetFileDescriptor afd = getContentResolver().openAssetFileDescriptor(uri, "r")) {
+            if (afd != null && afd.getLength() > 0) {
+                return afd.getLength();
+            }
+        } catch (Exception ignored) {
+        }
+        try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.SIZE}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.SIZE);
+                if (idx != -1 && !cursor.isNull(idx)) {
+                    return cursor.getLong(idx);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return -1L;
+    }
+
     private void serveMediaSocket(Socket client) {
         try (Socket socket = client;
              BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
@@ -177,7 +205,7 @@ public class MainActivity extends AppCompatActivity {
             if (requestLine == null) return;
             String line;
             while ((line = in.readLine()) != null && !line.isEmpty()) {
-                // Read headers
+                // Consume headers
             }
 
             if (selectedMediaUri == null) {
@@ -196,15 +224,20 @@ public class MainActivity extends AppCompatActivity {
                 else mimeType = "application/octet-stream";
             }
 
-            String headers = "HTTP/1.1 200 OK\r\n" +
-                    "Content-Type: " + mimeType + "\r\n" +
-                    "Accept-Ranges: bytes\r\n" +
-                    "Connection: close\r\n\r\n";
-            out.write(headers.getBytes(StandardCharsets.UTF_8));
+            long contentLength = getMediaLength(selectedMediaUri);
+            StringBuilder headers = new StringBuilder();
+            headers.append("HTTP/1.1 200 OK\r\n");
+            headers.append("Content-Type: ").append(mimeType).append("\r\n");
+            headers.append("Accept-Ranges: bytes\r\n");
+            if (contentLength > 0) {
+                headers.append("Content-Length: ").append(contentLength).append("\r\n");
+            }
+            headers.append("Connection: close\r\n\r\n");
+            out.write(headers.toString().getBytes(StandardCharsets.UTF_8));
 
             try (InputStream stream = resolver.openInputStream(selectedMediaUri)) {
                 if (stream != null) {
-                    byte[] buffer = new byte[16384];
+                    byte[] buffer = new byte[32768];
                     int read;
                     while ((read = stream.read(buffer)) != -1) {
                         out.write(buffer, 0, read);
@@ -236,17 +269,17 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void pickMedia(String mimeType) {
-        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType(mimeType);
+        Intent docIntent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        docIntent.addCategory(Intent.CATEGORY_OPENABLE);
+        docIntent.setType(mimeType);
         try {
-            mediaPickerLauncher.launch(intent);
+            mediaPickerLauncher.launch(docIntent);
         } catch (Exception e) {
-            Intent openDoc = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            openDoc.addCategory(Intent.CATEGORY_OPENABLE);
-            openDoc.setType(mimeType);
+            Intent contentIntent = new Intent(Intent.ACTION_GET_CONTENT);
+            contentIntent.addCategory(Intent.CATEGORY_OPENABLE);
+            contentIntent.setType(mimeType);
             try {
-                mediaPickerLauncher.launch(openDoc);
+                mediaPickerLauncher.launch(contentIntent);
             } catch (Exception ex) {
                 Toast.makeText(this, "Unable to open media picker", Toast.LENGTH_SHORT).show();
             }
@@ -254,19 +287,14 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void openGalleryDirectly() {
-        Intent pickIntent = new Intent(Intent.ACTION_PICK);
-        pickIntent.setDataAndType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*");
+        Intent contentIntent = new Intent(Intent.ACTION_GET_CONTENT);
+        contentIntent.addCategory(Intent.CATEGORY_OPENABLE);
+        contentIntent.setType("*/*");
+        contentIntent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/*"});
         try {
-            mediaPickerLauncher.launch(pickIntent);
+            mediaPickerLauncher.launch(contentIntent);
         } catch (Exception e) {
-            Intent contentIntent = new Intent(Intent.ACTION_GET_CONTENT);
-            contentIntent.setType("image/*");
-            contentIntent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/*"});
-            try {
-                mediaPickerLauncher.launch(contentIntent);
-            } catch (Exception ex) {
-                pickMedia("*/*");
-            }
+            pickMedia("*/*");
         }
     }
 
@@ -352,11 +380,10 @@ public class MainActivity extends AppCompatActivity {
 
     private void castSelectedMediaToTv(Uri uri, String fileName) {
         if (connectedTvLocation == null || !connectedTvLocation.startsWith("http")) {
-            runOnUiThread(() -> Toast.makeText(
-                    this,
-                    "Connected to " + connectedTvName,
-                    Toast.LENGTH_SHORT
-            ).show());
+            runOnUiThread(() -> {
+                castStatusBar.setVisibility(View.VISIBLE);
+                Toast.makeText(this, "Connected to " + connectedTvName, Toast.LENGTH_SHORT).show();
+            });
             return;
         }
 
@@ -365,21 +392,19 @@ public class MainActivity extends AppCompatActivity {
                 startMediaEngine();
                 String ip = getDeviceLocalIp();
                 if (ip == null) {
-                    runOnUiThread(() -> Toast.makeText(
-                            this,
-                            "Please connect phone and TV to the same Wi-Fi",
-                            Toast.LENGTH_SHORT
-                    ).show());
+                    runOnUiThread(() -> {
+                        castStatusBar.setVisibility(View.VISIBLE);
+                        Toast.makeText(this, "Please connect phone and TV to the same Wi-Fi", Toast.LENGTH_SHORT).show();
+                    });
                     return;
                 }
 
                 String controlUrl = findAvTransportControlUrl(connectedTvLocation);
                 if (controlUrl == null) {
-                    runOnUiThread(() -> Toast.makeText(
-                            this,
-                            "Connected to " + connectedTvName + " (ready)",
-                            Toast.LENGTH_SHORT
-                    ).show());
+                    runOnUiThread(() -> {
+                        castStatusBar.setVisibility(View.VISIBLE);
+                        Toast.makeText(this, "Connected to " + connectedTvName + " (ready)", Toast.LENGTH_SHORT).show();
+                    });
                     return;
                 }
 
@@ -416,26 +441,22 @@ public class MainActivity extends AppCompatActivity {
                             playBody);
 
                     runOnUiThread(() -> {
+                        castStatusBar.setVisibility(View.VISIBLE);
                         tvCastingTarget.setText(connectedTvName + " • Casting");
-                        Toast.makeText(
-                                this,
-                                "Casting " + fileName + " to " + connectedTvName,
-                                Toast.LENGTH_SHORT
-                        ).show();
+                        Toast.makeText(this, "Casting " + fileName + " to " + connectedTvName, Toast.LENGTH_SHORT).show();
                     });
                 } else {
-                    runOnUiThread(() -> Toast.makeText(
-                            this,
-                            "TV did not accept media stream",
-                            Toast.LENGTH_SHORT
-                    ).show());
+                    runOnUiThread(() -> {
+                        castStatusBar.setVisibility(View.VISIBLE);
+                        tvCastingTarget.setText(connectedTvName + " • Hold");
+                        Toast.makeText(this, "TV format not supported — select another file or tap STOP", Toast.LENGTH_SHORT).show();
+                    });
                 }
             } catch (Exception e) {
-                runOnUiThread(() -> Toast.makeText(
-                        this,
-                        "Unable to send signal to TV",
-                        Toast.LENGTH_SHORT
-                ).show());
+                runOnUiThread(() -> {
+                    castStatusBar.setVisibility(View.VISIBLE);
+                    Toast.makeText(this, "Signal held — ready for next media", Toast.LENGTH_SHORT).show();
+                });
             }
         });
     }
