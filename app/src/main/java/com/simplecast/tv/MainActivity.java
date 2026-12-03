@@ -7,6 +7,7 @@ import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
@@ -186,6 +187,42 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private String inspectVideoResolution(Uri uri) {
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(this, uri);
+            String wStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
+            String hStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
+            if (wStr != null && hStr != null) {
+                int w = Integer.parseInt(wStr);
+                int h = Integer.parseInt(hStr);
+                if (w > 0 && h > 0) {
+                    return w + "x" + h;
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            try {
+                retriever.release();
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    private boolean isHighResolutionFrame(String res) {
+        if (res == null || !res.contains("x")) return false;
+        try {
+            String[] parts = res.split("x");
+            int w = Integer.parseInt(parts[0].trim());
+            int h = Integer.parseInt(parts[1].trim());
+            int maxDim = Math.max(w, h);
+            return maxDim >= 1280;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private void checkAndReplayIfStopped() {
         if (selectedMediaUri == null || connectedTvLocation == null || userManuallyStopped) return;
         executorService.execute(() -> {
@@ -245,7 +282,7 @@ public class MainActivity extends AppCompatActivity {
         actions.add("Pause on TV");
         actions.add("Loop Video: " + (isLoopEnabled ? "ON (Tap to turn OFF)" : "OFF (Tap to turn ON)"));
         actions.add("Inspect Photo (Zoom / Pan)");
-        actions.add("Screen Mirroring (For Heavy Video Display)");
+        actions.add("Screen Mirroring (For High Res / HD Video)");
 
         ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, actions) {
             @Override
@@ -700,6 +737,10 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
 
+                String mime = detectMimeType(uri, fileName);
+                String resolution = mime.startsWith("video/") ? inspectVideoResolution(uri) : null;
+                boolean highRes = isHighResolutionFrame(resolution);
+
                 String controlUrl = findAvTransportControlUrl(connectedTvLocation);
                 if (controlUrl == null) {
                     runOnUiThread(() -> {
@@ -709,7 +750,6 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
 
-                String mime = detectMimeType(uri, fileName);
                 String dlnaProtocol = "http-get:*:" + mime + ":DLNA.ORG_OP=01;DLNA.ORG_CI=0";
                 String streamUrl = "http://" + ip + ":" + MEDIA_PORT + "/media";
                 String metadata = "&lt;DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" " +
@@ -757,12 +797,14 @@ public class MainActivity extends AppCompatActivity {
                             "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"",
                             playBody);
 
+                    final String resInfo = resolution != null ? " [" + resolution + "]" : "";
                     runOnUiThread(() -> {
                         castStatusBar.setVisibility(View.VISIBLE);
-                        tvCastingTarget.setText(connectedTvName + (isLoopEnabled ? " • Loop" : " • Casting"));
-                        Toast.makeText(this, "Casting " + fileName + " to " + connectedTvName, Toast.LENGTH_SHORT).show();
+                        tvCastingTarget.setText(connectedTvName + resInfo + (isLoopEnabled ? " • Loop" : " • Casting"));
+                        Toast.makeText(this, "Casting " + fileName + resInfo, Toast.LENGTH_SHORT).show();
                     });
                 } else {
+                    final String resLabel = resolution != null ? resolution : "High Res";
                     CastTransportEngine.tryEnhancedCast(
                             this,
                             connectedTvLocation,
@@ -771,15 +813,20 @@ public class MainActivity extends AppCompatActivity {
                             fileName,
                             (launched, statusMsg) -> runOnUiThread(() -> {
                                 castStatusBar.setVisibility(View.VISIBLE);
-                                tvCastingTarget.setText(connectedTvName + " • " + statusMsg);
-                                Toast.makeText(this, statusMsg + " — " + fileName, Toast.LENGTH_SHORT).show();
+                                if (highRes) {
+                                    tvCastingTarget.setText(connectedTvName + " • HD (" + resLabel + ") → Mirroring");
+                                    Toast.makeText(this, "High frame " + resLabel + " — tap bar for Screen Mirroring", Toast.LENGTH_LONG).show();
+                                } else {
+                                    tvCastingTarget.setText(connectedTvName + " • " + statusMsg);
+                                    Toast.makeText(this, statusMsg + " — " + fileName, Toast.LENGTH_SHORT).show();
+                                }
                             })
                     );
                 }
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     castStatusBar.setVisibility(View.VISIBLE);
-                    Toast.makeText(this, "Network retry ready — tap Cast or Mirroring", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Tap bar for Controls or Screen Mirroring", Toast.LENGTH_SHORT).show();
                 });
             }
         });
