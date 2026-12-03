@@ -16,6 +16,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -160,7 +161,14 @@ public class MainActivity extends AppCompatActivity {
             openGalleryDirectly();
         });
 
-        btnScreenMirroring.setOnClickListener(v -> CastTransportEngine.openDisplayMirroring(this));
+        btnScreenMirroring.setOnClickListener(v -> {
+            try {
+                Intent intent = new Intent(Settings.ACTION_CAST_SETTINGS);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+            } catch (Exception ignored) {
+            }
+        });
 
         castStatusBar.setOnClickListener(v -> {
             if (selectedMediaUri != null) {
@@ -208,19 +216,6 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         return null;
-    }
-
-    private boolean isHighResolutionFrame(String res) {
-        if (res == null || !res.contains("x")) return false;
-        try {
-            String[] parts = res.split("x");
-            int w = Integer.parseInt(parts[0].trim());
-            int h = Integer.parseInt(parts[1].trim());
-            int maxDim = Math.max(w, h);
-            return maxDim >= 1080;
-        } catch (Exception ignored) {
-            return false;
-        }
     }
 
     private void checkAndReplayIfStopped() {
@@ -278,11 +273,10 @@ public class MainActivity extends AppCompatActivity {
         tvTitle.setText("Media Controls (" + getFileNameFromUri(selectedMediaUri) + ")");
 
         List<String> actions = new ArrayList<>();
-        actions.add("Replay / Play on TV");
+        actions.add("Replay / Play on TV (DLNA Engine)");
         actions.add("Pause on TV");
         actions.add("Loop Video: " + (isLoopEnabled ? "ON (Tap to turn OFF)" : "OFF (Tap to turn ON)"));
         actions.add("Inspect Photo (Zoom / Pan)");
-        actions.add("Screen Mirroring (For High Res / HD Video)");
 
         ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, actions) {
             @Override
@@ -317,9 +311,6 @@ public class MainActivity extends AppCompatActivity {
             } else if (position == 3) {
                 dialog.dismiss();
                 openPhotoZoomDialog();
-            } else if (position == 4) {
-                dialog.dismiss();
-                CastTransportEngine.openDisplayMirroring(this);
             }
         });
 
@@ -449,13 +440,13 @@ public class MainActivity extends AppCompatActivity {
 
     private void serveMediaSocket(Socket client) {
         try (Socket socket = client) {
-            socket.setSoTimeout(25000);
+            socket.setSoTimeout(30000);
             socket.setKeepAlive(true);
-            socket.setSendBufferSize(131072);
+            socket.setSendBufferSize(262144);
 
             try (BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
                  OutputStream rawOut = socket.getOutputStream();
-                 BufferedOutputStream out = new BufferedOutputStream(rawOut, 131072)) {
+                 BufferedOutputStream out = new BufferedOutputStream(rawOut, 262144)) {
 
                 String requestLine = in.readLine();
                 if (requestLine == null) return;
@@ -529,7 +520,7 @@ public class MainActivity extends AppCompatActivity {
                                 if (s <= 0) break;
                                 skipped += s;
                             }
-                            byte[] buffer = new byte[131072];
+                            byte[] buffer = new byte[262144];
                             long remaining = bytesToSend > 0 ? bytesToSend : Long.MAX_VALUE;
                             while (remaining > 0) {
                                 int toRead = (int) Math.min(buffer.length, remaining);
@@ -739,13 +730,13 @@ public class MainActivity extends AppCompatActivity {
 
                 String mime = detectMimeType(uri, fileName);
                 String resolution = mime.startsWith("video/") ? inspectVideoResolution(uri) : null;
-                boolean highRes = isHighResolutionFrame(resolution);
+                final String resInfo = resolution != null ? " [" + resolution + "]" : "";
 
                 String controlUrl = findAvTransportControlUrl(connectedTvLocation);
                 if (controlUrl == null) {
                     runOnUiThread(() -> {
                         castStatusBar.setVisibility(View.VISIBLE);
-                        Toast.makeText(this, "Connected to " + connectedTvName + " (ready)", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "Connected to " + connectedTvName + resInfo, Toast.LENGTH_SHORT).show();
                     });
                     return;
                 }
@@ -797,37 +788,28 @@ public class MainActivity extends AppCompatActivity {
                             "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"",
                             playBody);
 
-                    final String resInfo = resolution != null ? " [" + resolution + "]" : "";
                     runOnUiThread(() -> {
                         castStatusBar.setVisibility(View.VISIBLE);
-                        tvCastingTarget.setText(connectedTvName + resInfo + (isLoopEnabled ? " • Loop" : " • Casting"));
-                        Toast.makeText(this, "Casting " + fileName + resInfo, Toast.LENGTH_SHORT).show();
+                        tvCastingTarget.setText(connectedTvName + resInfo + (isLoopEnabled ? " • Loop" : " • DLNA"));
+                        Toast.makeText(this, "DLNA Engine: " + fileName + resInfo, Toast.LENGTH_SHORT).show();
                     });
                 } else {
-                    final String resLabel = resolution != null ? resolution : "High Res";
                     CastTransportEngine.tryEnhancedCast(
-                            this,
                             connectedTvLocation,
                             streamUrl,
                             mime,
                             fileName,
                             (launched, statusMsg) -> runOnUiThread(() -> {
                                 castStatusBar.setVisibility(View.VISIBLE);
-                                if (highRes) {
-                                    tvCastingTarget.setText(connectedTvName + " • HD (" + resLabel + ") → Mirroring");
-                                    Toast.makeText(this, "High frame " + resLabel + " — opening Mirroring", Toast.LENGTH_SHORT).show();
-                                    CastTransportEngine.openDisplayMirroring(this);
-                                } else {
-                                    tvCastingTarget.setText(connectedTvName + " • " + statusMsg);
-                                    Toast.makeText(this, statusMsg + " — " + fileName, Toast.LENGTH_SHORT).show();
-                                }
+                                tvCastingTarget.setText(connectedTvName + resInfo + " • " + statusMsg);
+                                Toast.makeText(this, statusMsg + " — " + fileName, Toast.LENGTH_SHORT).show();
                             })
                     );
                 }
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     castStatusBar.setVisibility(View.VISIBLE);
-                    Toast.makeText(this, "Tap bar for Controls or Screen Mirroring", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "App DLNA Engine active — tap bar for controls", Toast.LENGTH_SHORT).show();
                 });
             }
         });
