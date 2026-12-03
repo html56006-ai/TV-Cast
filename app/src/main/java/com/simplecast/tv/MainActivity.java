@@ -217,7 +217,7 @@ public class MainActivity extends AppCompatActivity {
             int w = Integer.parseInt(parts[0].trim());
             int h = Integer.parseInt(parts[1].trim());
             int maxDim = Math.max(w, h);
-            return maxDim >= 1280;
+            return maxDim >= 1080;
         } catch (Exception ignored) {
             return false;
         }
@@ -815,7 +815,8 @@ public class MainActivity extends AppCompatActivity {
                                 castStatusBar.setVisibility(View.VISIBLE);
                                 if (highRes) {
                                     tvCastingTarget.setText(connectedTvName + " • HD (" + resLabel + ") → Mirroring");
-                                    Toast.makeText(this, "High frame " + resLabel + " — tap bar for Screen Mirroring", Toast.LENGTH_LONG).show();
+                                    Toast.makeText(this, "High frame " + resLabel + " — opening Mirroring", Toast.LENGTH_SHORT).show();
+                                    CastTransportEngine.openDisplayMirroring(this);
                                 } else {
                                     tvCastingTarget.setText(connectedTvName + " • " + statusMsg);
                                     Toast.makeText(this, statusMsg + " — " + fileName, Toast.LENGTH_SHORT).show();
