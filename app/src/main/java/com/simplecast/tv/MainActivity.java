@@ -479,4 +479,28 @@ public class MainActivity extends AppCompatActivity {
         if ("content".equals(uri.getScheme())) {
             try (Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
                 if (cursor != null && cursor.moveToFirst()) {
-                    int nameIdx
+                    int displayIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    if (displayIdx != -1) {
+                        result = cursor.getString(displayIdx);
+                    } else {
+                        int mediaIdx = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME);
+                        if (mediaIdx != -1) {
+                            result = cursor.getString(mediaIdx);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (result == null) {
+            result = uri.getLastPathSegment();
+        }
+        return result != null ? result : "Selected File";
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        executorService.shutdownNow();
+    }
+}
