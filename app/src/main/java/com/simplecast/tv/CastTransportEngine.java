@@ -26,14 +26,15 @@ public class CastTransportEngine {
             String controlUrl = findControlUrl(locationUrl);
             if (controlUrl != null) {
                 String safeUrl = escapeXml(streamUrl);
-                String safeTitle = escapeXml(title != null ? title : "HD/4K Media");
+                String safeTitle = escapeXml(title != null ? title : "Ultra HD Media");
                 String safeMime = escapeXml(mimeType != null ? mimeType : "video/mp4");
 
                 String[] protocolVariants = new String[]{
                         "http-get:*:" + safeMime + ":DLNA.ORG_PN=AVC_MP4_HP_HD_1080i_60_T;DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000",
                         "http-get:*:" + safeMime + ":DLNA.ORG_PN=AVC_MP4_MP_HD_1080i_60_T;DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000",
+                        "http-get:*:" + safeMime + ":DLNA.ORG_PN=MPEG_TS_SD_EU_ISO;DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000",
                         "http-get:*:" + safeMime + ":DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000",
-                        "http-get:*:video/mp4:*",
+                        "http-get:*:video/*:*",
                         "http-get:*:*:*"
                 };
 
@@ -79,7 +80,7 @@ public class CastTransportEngine {
                                     "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"",
                                     play);
                             if (playCode == 200) {
-                                callback.onComplete(true, "DLNA Wide HD/4K");
+                                callback.onComplete(true, "DLNA Heavy Frame Engine");
                                 return;
                             }
                         }
@@ -90,7 +91,7 @@ public class CastTransportEngine {
         }
 
         AlternativeStreamHelper.pushFallbackStream(locationUrl, streamUrl, title, (ok, msg) -> {
-            callback.onComplete(ok, ok ? "DLNA Stream Active" : "DLNA Ready");
+            callback.onComplete(ok, ok ? "DLNA Heavy Stream" : "DLNA Ready");
         });
     }
 
@@ -126,8 +127,8 @@ public class CastTransportEngine {
         URL url = new URL(controlUrl);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(9000);
-        conn.setReadTimeout(9000);
+        conn.setConnectTimeout(12000);
+        conn.setReadTimeout(12000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"");
         conn.setRequestProperty("SOAPACTION", soapAction);
