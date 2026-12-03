@@ -11,6 +11,7 @@ import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.view.LayoutInflater;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.ImageButton;
@@ -190,7 +191,18 @@ public class MainActivity extends AppCompatActivity {
 
         List<String> displayDevices = new ArrayList<>();
         List<String> deviceLocations = new ArrayList<>();
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, displayDevices);
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, displayDevices) {
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                View row = super.getView(position, convertView, parent);
+                TextView textView = row.findViewById(android.R.id.text1);
+                if (textView != null) {
+                    textView.setTextColor(0xFFF1F5F9);
+                    textView.setTextSize(14f);
+                }
+                return row;
+            }
+        };
         listTvDevices.setAdapter(adapter);
 
         Runnable startScan = () -> {
@@ -467,28 +479,4 @@ public class MainActivity extends AppCompatActivity {
         if ("content".equals(uri.getScheme())) {
             try (Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
                 if (cursor != null && cursor.moveToFirst()) {
-                    int nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                    if (nameIdx != -1) {
-                        result = cursor.getString(nameIdx);
-                    } else {
-                        int idx = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME);
-                        if (idx != -1) {
-                            result = cursor.getString(idx);
-                        }
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-        }
-        if (result == null) {
-            result = uri.getLastPathSegment();
-        }
-        return result != null ? result : "Selected File";
-    }
-
-    @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        executorService.shutdownNow();
-    }
-}
+                    int nameIdx
