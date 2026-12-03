@@ -160,15 +160,7 @@ public class MainActivity extends AppCompatActivity {
             openGalleryDirectly();
         });
 
-        btnScreenMirroring.setOnClickListener(v -> {
-            try {
-                Intent intent = new Intent(Settings.ACTION_CAST_SETTINGS);
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(intent);
-            } catch (Exception e) {
-                openCastToDialog();
-            }
-        });
+        btnScreenMirroring.setOnClickListener(v -> CastTransportEngine.openDisplayMirroring(this));
 
         castStatusBar.setOnClickListener(v -> {
             if (selectedMediaUri != null) {
@@ -254,6 +246,7 @@ public class MainActivity extends AppCompatActivity {
         actions.add("Pause on TV");
         actions.add("Loop Video: " + (isLoopEnabled ? "ON (Tap to turn OFF)" : "OFF (Tap to turn ON)"));
         actions.add("Inspect Photo (Zoom / Pan)");
+        actions.add("Screen Mirroring (For Heavy Video Display)");
 
         ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, actions) {
             @Override
@@ -288,6 +281,9 @@ public class MainActivity extends AppCompatActivity {
             } else if (position == 3) {
                 dialog.dismiss();
                 openPhotoZoomDialog();
+            } else if (position == 4) {
+                dialog.dismiss();
+                CastTransportEngine.openDisplayMirroring(this);
             }
         });
 
@@ -756,20 +752,16 @@ public class MainActivity extends AppCompatActivity {
                         Toast.makeText(this, "Casting " + fileName + " to " + connectedTvName, Toast.LENGTH_SHORT).show();
                     });
                 } else {
-                    String fallbackStreamUrl = "http://" + ip + ":" + MEDIA_PORT + "/heavy";
-                    AlternativeStreamHelper.pushFallbackStream(
+                    CastTransportEngine.tryEnhancedCast(
+                            this,
                             connectedTvLocation,
-                            fallbackStreamUrl,
+                            streamUrl,
+                            mime,
                             fileName,
-                            (ok, msg) -> runOnUiThread(() -> {
+                            (launched, statusMsg) -> runOnUiThread(() -> {
                                 castStatusBar.setVisibility(View.VISIBLE);
-                                if (ok) {
-                                    tvCastingTarget.setText(connectedTvName + " • Alt Stream");
-                                    Toast.makeText(this, msg + " — " + fileName, Toast.LENGTH_SHORT).show();
-                                } else {
-                                    tvCastingTarget.setText(connectedTvName + " • Hold");
-                                    Toast.makeText(this, "TV codec/format not supported — tap STOP or pick another", Toast.LENGTH_SHORT).show();
-                                }
+                                tvCastingTarget.setText(connectedTvName + " • " + statusMsg);
+                                Toast.makeText(this, statusMsg + " — " + fileName, Toast.LENGTH_SHORT).show();
                             })
                     );
                 }
