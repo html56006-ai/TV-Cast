@@ -15,7 +15,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
-import android.provider.Settings;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -358,6 +357,7 @@ public class MainActivity extends AppCompatActivity {
         executorService.execute(() -> {
             try {
                 mediaServerSocket = new ServerSocket(MEDIA_PORT);
+                mediaServerSocket.setReuseAddress(true);
                 while (isServerRunning && !mediaServerSocket.isClosed()) {
                     Socket client = mediaServerSocket.accept();
                     executorService.execute(() -> serveMediaSocket(client));
@@ -411,99 +411,104 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void serveMediaSocket(Socket client) {
-        try (Socket socket = client;
-             BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
-             OutputStream rawOut = socket.getOutputStream();
-             BufferedOutputStream out = new BufferedOutputStream(rawOut)) {
+        try (Socket socket = client) {
+            socket.setSoTimeout(25000);
+            socket.setKeepAlive(true);
+            socket.setSendBufferSize(131072);
 
-            String requestLine = in.readLine();
-            if (requestLine == null) return;
+            try (BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
+                 OutputStream rawOut = socket.getOutputStream();
+                 BufferedOutputStream out = new BufferedOutputStream(rawOut, 131072)) {
 
-            boolean isHead = requestLine.toUpperCase(Locale.US).startsWith("HEAD ");
-            String rangeHeader = null;
-            String line;
-            while ((line = in.readLine()) != null && !line.isEmpty()) {
-                if (line.toLowerCase(Locale.US).startsWith("range:")) {
-                    rangeHeader = line.substring("range:".length()).trim();
+                String requestLine = in.readLine();
+                if (requestLine == null) return;
+
+                boolean isHead = requestLine.toUpperCase(Locale.US).startsWith("HEAD ");
+                String rangeHeader = null;
+                String line;
+                while ((line = in.readLine()) != null && !line.isEmpty()) {
+                    if (line.toLowerCase(Locale.US).startsWith("range:")) {
+                        rangeHeader = line.substring("range:".length()).trim();
+                    }
                 }
-            }
 
-            if (selectedMediaUri == null) {
-                String notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                out.write(notFound.getBytes(StandardCharsets.UTF_8));
-                out.flush();
-                return;
-            }
-
-            String fileName = getFileNameFromUri(selectedMediaUri);
-            String mimeType = detectMimeType(selectedMediaUri, fileName);
-            long totalLength = getMediaLength(selectedMediaUri);
-
-            long startByte = 0;
-            long endByte = totalLength > 0 ? totalLength - 1 : -1;
-            boolean hasRange = false;
-
-            if (rangeHeader != null && totalLength > 0 && rangeHeader.startsWith("bytes=")) {
-                String spec = rangeHeader.substring("bytes=".length()).split(",")[0].trim();
-                String[] parts = spec.split("-", 2);
-                try {
-                    if (!parts[0].isEmpty()) {
-                        startByte = Long.parseLong(parts[0]);
-                    }
-                    if (parts.length > 1 && !parts[1].isEmpty()) {
-                        endByte = Long.parseLong(parts[1]);
-                    }
-                    if (startByte < 0) startByte = 0;
-                    if (endByte >= totalLength || endByte < startByte) endByte = totalLength - 1;
-                    if (startByte <= endByte) {
-                        hasRange = true;
-                    }
-                } catch (NumberFormatException ignored) {
+                if (selectedMediaUri == null) {
+                    String notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    out.write(notFound.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    return;
                 }
-            }
 
-            long bytesToSend = (totalLength > 0 && endByte >= startByte) ? (endByte - startByte + 1) : -1;
+                String fileName = getFileNameFromUri(selectedMediaUri);
+                String mimeType = detectMimeType(selectedMediaUri, fileName);
+                long totalLength = getMediaLength(selectedMediaUri);
 
-            StringBuilder headers = new StringBuilder();
-            if (hasRange && totalLength > 0) {
-                headers.append("HTTP/1.1 206 Partial Content\r\n");
-                headers.append("Content-Range: bytes ").append(startByte).append("-").append(endByte).append("/").append(totalLength).append("\r\n");
-            } else {
-                headers.append("HTTP/1.1 200 OK\r\n");
-            }
-            headers.append("Content-Type: ").append(mimeType).append("\r\n");
-            headers.append("Accept-Ranges: bytes\r\n");
-            if (bytesToSend > 0) {
-                headers.append("Content-Length: ").append(bytesToSend).append("\r\n");
-            }
-            headers.append("Connection: close\r\n\r\n");
-            out.write(headers.toString().getBytes(StandardCharsets.UTF_8));
+                long startByte = 0;
+                long endByte = totalLength > 0 ? totalLength - 1 : -1;
+                boolean hasRange = false;
 
-            if (!isHead) {
-                try (InputStream stream = getContentResolver().openInputStream(selectedMediaUri)) {
-                    if (stream != null) {
-                        long skipped = 0;
-                        while (skipped < startByte) {
-                            long s = stream.skip(startByte - skipped);
-                            if (s <= 0) break;
-                            skipped += s;
+                if (rangeHeader != null && totalLength > 0 && rangeHeader.startsWith("bytes=")) {
+                    String spec = rangeHeader.substring("bytes=".length()).split(",")[0].trim();
+                    String[] parts = spec.split("-", 2);
+                    try {
+                        if (!parts[0].isEmpty()) {
+                            startByte = Long.parseLong(parts[0]);
                         }
-                        byte[] buffer = new byte[65536];
-                        long remaining = bytesToSend > 0 ? bytesToSend : Long.MAX_VALUE;
-                        while (remaining > 0) {
-                            int toRead = (int) Math.min(buffer.length, remaining);
-                            int read = stream.read(buffer, 0, toRead);
-                            if (read == -1) break;
-                            out.write(buffer, 0, read);
-                            if (bytesToSend > 0) {
-                                remaining -= read;
+                        if (parts.length > 1 && !parts[1].isEmpty()) {
+                            endByte = Long.parseLong(parts[1]);
+                        }
+                        if (startByte < 0) startByte = 0;
+                        if (endByte >= totalLength || endByte < startByte) endByte = totalLength - 1;
+                        if (startByte <= endByte) {
+                            hasRange = true;
+                        }
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+
+                long bytesToSend = (totalLength > 0 && endByte >= startByte) ? (endByte - startByte + 1) : -1;
+
+                StringBuilder headers = new StringBuilder();
+                if (hasRange && totalLength > 0) {
+                    headers.append("HTTP/1.1 206 Partial Content\r\n");
+                    headers.append("Content-Range: bytes ").append(startByte).append("-").append(endByte).append("/").append(totalLength).append("\r\n");
+                } else {
+                    headers.append("HTTP/1.1 200 OK\r\n");
+                }
+                headers.append("Content-Type: ").append(mimeType).append("\r\n");
+                headers.append("Accept-Ranges: bytes\r\n");
+                if (bytesToSend > 0) {
+                    headers.append("Content-Length: ").append(bytesToSend).append("\r\n");
+                }
+                headers.append("Connection: close\r\n\r\n");
+                out.write(headers.toString().getBytes(StandardCharsets.UTF_8));
+
+                if (!isHead) {
+                    try (InputStream stream = getContentResolver().openInputStream(selectedMediaUri)) {
+                        if (stream != null) {
+                            long skipped = 0;
+                            while (skipped < startByte) {
+                                long s = stream.skip(startByte - skipped);
+                                if (s <= 0) break;
+                                skipped += s;
                             }
+                            byte[] buffer = new byte[131072];
+                            long remaining = bytesToSend > 0 ? bytesToSend : Long.MAX_VALUE;
+                            while (remaining > 0) {
+                                int toRead = (int) Math.min(buffer.length, remaining);
+                                int read = stream.read(buffer, 0, toRead);
+                                if (read == -1) break;
+                                out.write(buffer, 0, read);
+                                if (bytesToSend > 0) {
+                                    remaining -= read;
+                                }
+                            }
+                            out.flush();
                         }
-                        out.flush();
                     }
+                } else {
+                    out.flush();
                 }
-            } else {
-                out.flush();
             }
         } catch (Exception ignored) {
         }
@@ -730,6 +735,12 @@ public class MainActivity extends AppCompatActivity {
                 int status = sendSoapRequest(controlUrl,
                         "\"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"",
                         setUriBody);
+                if (status != 200) {
+                    Thread.sleep(250);
+                    status = sendSoapRequest(controlUrl,
+                            "\"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"",
+                            setUriBody);
+                }
 
                 if (status == 200) {
                     String playBody = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
@@ -768,7 +779,7 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     castStatusBar.setVisibility(View.VISIBLE);
-                    Toast.makeText(this, "Signal held — ready for next media", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Network retry ready — tap Cast or Mirroring", Toast.LENGTH_SHORT).show();
                 });
             }
         });
@@ -806,8 +817,8 @@ public class MainActivity extends AppCompatActivity {
         URL url = new URL(controlUrl);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(4000);
-        conn.setReadTimeout(4000);
+        conn.setConnectTimeout(7000);
+        conn.setReadTimeout(7000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"");
         conn.setRequestProperty("SOAPACTION", soapAction);
@@ -825,8 +836,8 @@ public class MainActivity extends AppCompatActivity {
         URL url = new URL(controlUrl);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(3000);
-        conn.setReadTimeout(3000);
+        conn.setConnectTimeout(5000);
+        conn.setReadTimeout(5000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"");
         conn.setRequestProperty("SOAPACTION", soapAction);
