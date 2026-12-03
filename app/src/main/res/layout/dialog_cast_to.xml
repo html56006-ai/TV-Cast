@@ -2,73 +2,88 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="#FFFFFF"
+    android:background="#121A33"
     android:orientation="vertical"
-    android:padding="16dp">
+    android:padding="18dp">
 
-    <!-- ڈائیلاگ ہیڈر: Cast to + Refresh -->
-    <RelativeLayout
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="10dp">
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
 
         <TextView
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_centerVertical="true"
+            android:layout_weight="1"
             android:text="Cast to"
-            android:textColor="#0F172A"
-            android:textSize="18sp"
+            android:textColor="#F8FAFC"
+            android:textSize="19sp"
             android:textStyle="bold" />
 
         <ImageButton
             android:id="@+id/btnRefreshDevices"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
-            android:layout_alignParentEnd="true"
-            android:layout_centerVertical="true"
-            android:background="?attr/selectableItemBackgroundBorderless"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="#1E2B52"
             android:contentDescription="Refresh"
-            android:src="@android:drawable/ic_popup_sync" />
-    </RelativeLayout>
+            android:padding="8dp"
+            android:scaleType="centerInside"
+            android:src="@android:drawable/ic_popup_sync"
+            android:tint="#38BDF8" />
+    </LinearLayout>
 
-    <!-- سرچنگ پروگریس بار -->
-    <ProgressBar
-        android:id="@+id/progressSearching"
-        style="?android:attr/progressBarStyleHorizontal"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="8dp"
-        android:indeterminate="true" />
+        android:layout_marginTop="12dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
 
-    <!-- دستیاب ڈیوائسز کی تعداد -->
-    <TextView
-        android:id="@+id/tvAvailableTitle"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="6dp"
-        android:text="Available device (0)"
-        android:textColor="#475569"
-        android:textSize="13sp"
-        android:textStyle="bold" />
+        <TextView
+            android:id="@+id/tvAvailableTitle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Available device (0)"
+            android:textColor="#7DD3FC"
+            android:textSize="14sp"
+            android:textStyle="bold" />
 
-    <!-- ٹی وی ڈیوائسز کی فہرست -->
+        <ProgressBar
+            android:id="@+id/progressSearching"
+            android:layout_width="22dp"
+            android:layout_height="22dp"
+            android:indeterminateTint="#38BDF8"
+            android:visibility="gone" />
+    </LinearLayout>
+
     <ListView
         android:id="@+id/listTvDevices"
         android:layout_width="match_parent"
         android:layout_height="220dp"
-        android:divider="#E2E8F0"
+        android:layout_marginTop="10dp"
+        android:background="#0B1020"
+        android:divider="#1E293B"
         android:dividerHeight="1dp" />
 
-    <!-- نیچے Cancel بٹن -->
-    <Button
-        android:id="@+id/btnCancelCastDialog"
-        android:layout_width="wrap_content"
+    <LinearLayout
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_gravity="end"
-        android:layout_marginTop="10dp"
-        android:backgroundTint="#0F172A"
-        android:text="Cancel"
-        android:textColor="#FFFFFF" />
+        android:layout_marginTop="14dp"
+        android:gravity="end"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/btnCancelCastDialog"
+            android:layout_width="wrap_content"
+            android:layout_height="42dp"
+            android:background="#25335E"
+            android:paddingStart="20dp"
+            android:paddingEnd="20dp"
+            android:text="CANCEL"
+            android:textColor="#E2E8F0"
+            android:textStyle="bold" />
+    </LinearLayout>
 
 </LinearLayout>
