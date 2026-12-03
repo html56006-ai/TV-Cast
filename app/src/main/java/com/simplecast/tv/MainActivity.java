@@ -61,6 +61,7 @@ import java.util.regex.Pattern;
 public class MainActivity extends AppCompatActivity {
 
     private static final int MEDIA_PORT = 8080;
+    private static final int STREAM_BUFFER_BYTES = 1048576;
     private static final long LOOP_CHECK_INTERVAL_MS = 6000L;
 
     private LinearLayout castStatusBar;
@@ -273,7 +274,7 @@ public class MainActivity extends AppCompatActivity {
         tvTitle.setText("Media Controls (" + getFileNameFromUri(selectedMediaUri) + ")");
 
         List<String> actions = new ArrayList<>();
-        actions.add("Replay / Play on TV (DLNA HD/4K)");
+        actions.add("Replay / Play on TV (DLNA Wide HD/4K)");
         actions.add("Pause on TV");
         actions.add("Loop Video: " + (isLoopEnabled ? "ON (Tap to turn OFF)" : "OFF (Tap to turn ON)"));
         actions.add("Inspect Photo (Zoom / Pan)");
@@ -386,6 +387,7 @@ public class MainActivity extends AppCompatActivity {
             try {
                 mediaServerSocket = new ServerSocket(MEDIA_PORT);
                 mediaServerSocket.setReuseAddress(true);
+                mediaServerSocket.setReceiveBufferSize(STREAM_BUFFER_BYTES);
                 while (isServerRunning && !mediaServerSocket.isClosed()) {
                     Socket client = mediaServerSocket.accept();
                     executorService.execute(() -> serveMediaSocket(client));
@@ -440,14 +442,14 @@ public class MainActivity extends AppCompatActivity {
 
     private void serveMediaSocket(Socket client) {
         try (Socket socket = client) {
-            socket.setSoTimeout(45000);
+            socket.setSoTimeout(60000);
             socket.setKeepAlive(true);
             socket.setTcpNoDelay(true);
-            socket.setSendBufferSize(524288);
+            socket.setSendBufferSize(STREAM_BUFFER_BYTES);
 
             try (BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
                  OutputStream rawOut = socket.getOutputStream();
-                 BufferedOutputStream out = new BufferedOutputStream(rawOut, 524288)) {
+                 BufferedOutputStream out = new BufferedOutputStream(rawOut, STREAM_BUFFER_BYTES)) {
 
                 String requestLine = in.readLine();
                 if (requestLine == null) return;
@@ -523,7 +525,7 @@ public class MainActivity extends AppCompatActivity {
                                 if (s <= 0) break;
                                 skipped += s;
                             }
-                            byte[] buffer = new byte[524288];
+                            byte[] buffer = new byte[STREAM_BUFFER_BYTES];
                             long remaining = bytesToSend > 0 ? bytesToSend : Long.MAX_VALUE;
                             while (remaining > 0) {
                                 int toRead = (int) Math.min(buffer.length, remaining);
@@ -797,7 +799,7 @@ public class MainActivity extends AppCompatActivity {
                     runOnUiThread(() -> {
                         castStatusBar.setVisibility(View.VISIBLE);
                         tvCastingTarget.setText(connectedTvName + resInfo + (isLoopEnabled ? " • Loop" : " • DLNA"));
-                        Toast.makeText(this, "DLNA Casting: " + fileName + resInfo, Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "DLNA Wide Casting: " + fileName + resInfo, Toast.LENGTH_SHORT).show();
                     });
                 } else {
                     CastTransportEngine.tryEnhancedCast(
@@ -815,7 +817,7 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     castStatusBar.setVisibility(View.VISIBLE);
-                    Toast.makeText(this, "DLNA Engine ready — tap bar for controls", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "DLNA Wide Engine ready — tap bar for controls", Toast.LENGTH_SHORT).show();
                 });
             }
         });
@@ -853,8 +855,8 @@ public class MainActivity extends AppCompatActivity {
         URL url = new URL(controlUrl);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(8000);
-        conn.setReadTimeout(8000);
+        conn.setConnectTimeout(9000);
+        conn.setReadTimeout(9000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"");
         conn.setRequestProperty("SOAPACTION", soapAction);
