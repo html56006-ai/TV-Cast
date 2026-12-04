@@ -2,6 +2,7 @@ package com.simplecast.tv;
 
 import android.app.AlertDialog;
 import android.content.ContentResolver;
+import android.content.Context;
 import android.content.Intent;
 import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
@@ -9,6 +10,8 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Bundle;
@@ -61,7 +64,7 @@ import java.util.regex.Pattern;
 public class MainActivity extends AppCompatActivity {
 
     private static final int MEDIA_PORT = 8080;
-    private static final int CHUNK_SIZE = 262144;
+    private static final int STREAM_CHUNK_BYTES = 524288;
     private static final long LOOP_CHECK_INTERVAL_MS = 8000L;
 
     private LinearLayout castStatusBar;
@@ -79,6 +82,8 @@ public class MainActivity extends AppCompatActivity {
     private ServerSocket mediaServerSocket;
     private volatile boolean isServerRunning = false;
     private WifiManager.WifiLock highPerfWifiLock = null;
+    private NsdManager nsdManager = null;
+    private NsdManager.DiscoveryListener activeNsdListener = null;
 
     private final ExecutorService executorService = Executors.newCachedThreadPool();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -194,7 +199,7 @@ public class MainActivity extends AppCompatActivity {
         try {
             WifiManager wifiManager = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
             if (wifiManager != null && highPerfWifiLock == null) {
-                highPerfWifiLock = wifiManager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "cast_stream_lock");
+                highPerfWifiLock = wifiManager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "smart_cast_lock");
                 highPerfWifiLock.setReferenceCounted(false);
                 if (!highPerfWifiLock.isHeld()) {
                     highPerfWifiLock.acquire();
@@ -471,11 +476,11 @@ public class MainActivity extends AppCompatActivity {
             socket.setSoTimeout(120000);
             socket.setKeepAlive(true);
             socket.setTcpNoDelay(true);
-            socket.setSendBufferSize(CHUNK_SIZE * 4);
+            socket.setSendBufferSize(STREAM_CHUNK_BYTES * 4);
 
             try (BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
                  OutputStream rawOut = socket.getOutputStream();
-                 BufferedOutputStream out = new BufferedOutputStream(rawOut, CHUNK_SIZE)) {
+                 BufferedOutputStream out = new BufferedOutputStream(rawOut, STREAM_CHUNK_BYTES)) {
 
                 String requestLine = in.readLine();
                 if (requestLine == null) return;
@@ -547,14 +552,14 @@ public class MainActivity extends AppCompatActivity {
                     try (InputStream stream = getContentResolver().openInputStream(selectedMediaUri)) {
                         if (stream != null) {
                             long toSkip = startByte;
-                            byte[] discard = new byte[CHUNK_SIZE];
+                            byte[] discard = new byte[STREAM_CHUNK_BYTES];
                             while (toSkip > 0) {
                                 int n = stream.read(discard, 0, (int) Math.min(discard.length, toSkip));
                                 if (n <= 0) break;
                                 toSkip -= n;
                             }
 
-                            byte[] buffer = new byte[CHUNK_SIZE];
+                            byte[] buffer = new byte[STREAM_CHUNK_BYTES];
                             long remaining = bytesToSend > 0 ? bytesToSend : Long.MAX_VALUE;
                             while (remaining > 0) {
                                 int toRead = (int) Math.min(buffer.length, remaining);
@@ -674,9 +679,9 @@ public class MainActivity extends AppCompatActivity {
             deviceLocations.clear();
             adapter.notifyDataSetChanged();
             progressSearching.setVisibility(View.VISIBLE);
-            tvAvailableTitle.setText("Searching TV devices...");
+            tvAvailableTitle.setText("Searching TV devices (SSDP + mDNS)...");
 
-            discoverDlnaDevices(foundLabels -> runOnUiThread(() -> {
+            discoverSmartDevices(foundLabels -> runOnUiThread(() -> {
                 progressSearching.setVisibility(View.GONE);
                 for (String item : foundLabels) {
                     String[] parts = item.split("\\|\\|", 2);
@@ -689,9 +694,14 @@ public class MainActivity extends AppCompatActivity {
         };
 
         btnRefreshDevices.setOnClickListener(v -> startScan.run());
-        btnCancelCastDialog.setOnClickListener(v -> dialog.dismiss());
+        btnCancelCastDialog.setOnClickListener(v -> {
+            stopNsdScan();
+            dialog.dismiss();
+        });
+        dialog.setOnDismissListener(d -> stopNsdScan());
 
         listTvDevices.setOnItemClickListener((parent, view, position, id) -> {
+            stopNsdScan();
             connectedTvName = displayDevices.get(position);
             connectedTvLocation = deviceLocations.get(position);
 
@@ -709,6 +719,17 @@ public class MainActivity extends AppCompatActivity {
 
         dialog.show();
         startScan.run();
+    }
+
+    private void stopNsdScan() {
+        try {
+            if (nsdManager != null && activeNsdListener != null) {
+                nsdManager.stopServiceDiscovery(activeNsdListener);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            activeNsdListener = null;
+        }
     }
 
     private void sendTransportAction(String actionName) {
@@ -820,8 +841,8 @@ public class MainActivity extends AppCompatActivity {
 
                     runOnUiThread(() -> {
                         castStatusBar.setVisibility(View.VISIBLE);
-                        tvCastingTarget.setText(connectedTvName + resInfo + " • Direct Stream");
-                        Toast.makeText(this, "Casting: " + fileName + resInfo, Toast.LENGTH_SHORT).show();
+                        tvCastingTarget.setText(connectedTvName + resInfo + " • Stream Link Active");
+                        Toast.makeText(this, "Stream Link Sent: " + fileName + resInfo, Toast.LENGTH_SHORT).show();
                     });
                 } else {
                     CastTransportEngine.tryEnhancedCast(
@@ -839,7 +860,7 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     castStatusBar.setVisibility(View.VISIBLE);
-                    Toast.makeText(this, "Stream ready — tap bar for controls", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Stream Link ready — tap bar for controls", Toast.LENGTH_SHORT).show();
                 });
             }
         });
@@ -930,7 +951,7 @@ public class MainActivity extends AppCompatActivity {
         void onScanComplete(List<String> results);
     }
 
-    private void discoverDlnaDevices(ScanCallback callback) {
+    private void discoverSmartDevices(ScanCallback callback) {
         executorService.execute(() -> {
             Set<String> uniqueEntries = new HashSet<>();
             WifiManager.MulticastLock multicastLock = null;
@@ -939,10 +960,12 @@ public class MainActivity extends AppCompatActivity {
             try {
                 WifiManager wifiManager = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
                 if (wifiManager != null) {
-                    multicastLock = wifiManager.createMulticastLock("dlna_lock");
+                    multicastLock = wifiManager.createMulticastLock("smart_discovery_lock");
                     multicastLock.setReferenceCounted(true);
                     multicastLock.acquire();
                 }
+
+                startNsdDiscovery(uniqueEntries);
 
                 String ssdpQuery = "M-SEARCH * HTTP/1.1\r\n" +
                         "HOST: 239.255.255.250:1900\r\n" +
@@ -973,7 +996,7 @@ public class MainActivity extends AppCompatActivity {
                             friendlyName = receivePacket.getAddress().getHostAddress();
                         }
 
-                        uniqueEntries.add(friendlyName.trim() + "\nDLNA||" + (location != null ? location : ""));
+                        uniqueEntries.add(friendlyName.trim() + "\nDLNA / UPnP||" + (location != null ? location : ""));
                     } catch (SocketTimeoutException ignored) {
                         break;
                     }
@@ -990,6 +1013,47 @@ public class MainActivity extends AppCompatActivity {
 
             callback.onScanComplete(new ArrayList<>(uniqueEntries));
         });
+    }
+
+    private void startNsdDiscovery(Set<String> uniqueEntries) {
+        try {
+            stopNsdScan();
+            nsdManager = (NsdManager) getApplicationContext().getSystemService(Context.NSD_SERVICE);
+            if (nsdManager == null) return;
+
+            activeNsdListener = new NsdManager.DiscoveryListener() {
+                @Override
+                public void onDiscoveryStarted(String regType) {
+                }
+
+                @Override
+                public void onServiceFound(NsdServiceInfo serviceInfo) {
+                    String name = serviceInfo.getServiceName();
+                    if (name != null && !name.trim().isEmpty()) {
+                        uniqueEntries.add(name.trim() + "\nmDNS / Cast||");
+                    }
+                }
+
+                @Override
+                public void onServiceLost(NsdServiceInfo serviceInfo) {
+                }
+
+                @Override
+                public void onDiscoveryStopped(String serviceType) {
+                }
+
+                @Override
+                public void onStartDiscoveryFailed(String serviceType, int errorCode) {
+                }
+
+                @Override
+                public void onStopDiscoveryFailed(String serviceType, int errorCode) {
+                }
+            };
+
+            nsdManager.discoverServices("_googlecast._tcp.", NsdManager.PROTOCOL_DNS_SD, activeNsdListener);
+        } catch (Exception ignored) {
+        }
     }
 
     private String extractHeader(String response, String headerName) {
@@ -1053,6 +1117,7 @@ public class MainActivity extends AppCompatActivity {
     protected void onDestroy() {
         super.onDestroy();
         mainHandler.removeCallbacks(loopMonitorRunnable);
+        stopNsdScan();
         isServerRunning = false;
         releaseHighPerfWifi();
         try {
