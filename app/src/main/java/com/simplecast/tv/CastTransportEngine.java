@@ -26,7 +26,7 @@ public class CastTransportEngine {
             String controlUrl = findControlUrl(locationUrl);
             if (controlUrl != null) {
                 String safeUrl = escapeXml(streamUrl);
-                String safeTitle = escapeXml(title != null ? title : "Ultra HD Media");
+                String safeTitle = escapeXml(title != null ? title : "Ultra HD Stream");
                 String safeMime = escapeXml(mimeType != null ? mimeType : "video/mp4");
 
                 String[] protocolVariants = new String[]{
@@ -80,7 +80,7 @@ public class CastTransportEngine {
                                     "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"",
                                     play);
                             if (playCode == 200) {
-                                callback.onComplete(true, "DLNA Heavy Frame Engine");
+                                callback.onComplete(true, "DLNA Turbo 16MB");
                                 return;
                             }
                         }
@@ -91,7 +91,7 @@ public class CastTransportEngine {
         }
 
         AlternativeStreamHelper.pushFallbackStream(locationUrl, streamUrl, title, (ok, msg) -> {
-            callback.onComplete(ok, ok ? "DLNA Heavy Stream" : "DLNA Ready");
+            callback.onComplete(ok, ok ? "DLNA Turbo Active" : "DLNA Ready");
         });
     }
 
@@ -127,8 +127,8 @@ public class CastTransportEngine {
         URL url = new URL(controlUrl);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(12000);
-        conn.setReadTimeout(12000);
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(15000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"");
         conn.setRequestProperty("SOAPACTION", soapAction);
