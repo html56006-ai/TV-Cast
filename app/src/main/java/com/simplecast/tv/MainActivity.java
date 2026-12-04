@@ -64,7 +64,7 @@ import java.util.regex.Pattern;
 public class MainActivity extends AppCompatActivity {
 
     private static final int MEDIA_PORT = 8080;
-    private static final int STREAM_CHUNK_BYTES = 524288;
+    private static final int STREAM_CHUNK_BYTES = 262144;
     private static final long LOOP_CHECK_INTERVAL_MS = 8000L;
 
     private LinearLayout castStatusBar;
@@ -111,6 +111,10 @@ public class MainActivity extends AppCompatActivity {
                         userManuallyStopped = false;
                         selectedMediaUri = uri;
                         String fileName = getFileNameFromUri(uri);
+                        String mime = detectMimeType(uri, fileName);
+                        if (mime.startsWith("video/")) {
+                            SmartVideoStreamEngine.startPrefetch(this, uri);
+                        }
                         showCastingBar(fileName);
 
                         if (connectedTvName != null) {
@@ -187,6 +191,7 @@ public class MainActivity extends AppCompatActivity {
         btnStopCast.setOnClickListener(v -> {
             userManuallyStopped = true;
             stopPlaybackOnTv();
+            SmartVideoStreamEngine.clearCache();
             selectedMediaUri = null;
             castStatusBar.setVisibility(View.GONE);
             Toast.makeText(this, "Casting stopped", Toast.LENGTH_SHORT).show();
@@ -549,30 +554,7 @@ public class MainActivity extends AppCompatActivity {
                 out.flush();
 
                 if (!isHead) {
-                    try (InputStream stream = getContentResolver().openInputStream(selectedMediaUri)) {
-                        if (stream != null) {
-                            long toSkip = startByte;
-                            byte[] discard = new byte[STREAM_CHUNK_BYTES];
-                            while (toSkip > 0) {
-                                int n = stream.read(discard, 0, (int) Math.min(discard.length, toSkip));
-                                if (n <= 0) break;
-                                toSkip -= n;
-                            }
-
-                            byte[] buffer = new byte[STREAM_CHUNK_BYTES];
-                            long remaining = bytesToSend > 0 ? bytesToSend : Long.MAX_VALUE;
-                            while (remaining > 0) {
-                                int toRead = (int) Math.min(buffer.length, remaining);
-                                int read = stream.read(buffer, 0, toRead);
-                                if (read == -1) break;
-                                out.write(buffer, 0, read);
-                                if (bytesToSend > 0) {
-                                    remaining -= read;
-                                }
-                            }
-                            out.flush();
-                        }
-                    }
+                    SmartVideoStreamEngine.streamRangeToOutput(this, selectedMediaUri, startByte, bytesToSend, out);
                 }
             }
         } catch (Exception ignored) {
@@ -773,6 +755,11 @@ public class MainActivity extends AppCompatActivity {
             try {
                 acquireHighPerfWifi();
                 startMediaEngine();
+                String mime = detectMimeType(uri, fileName);
+                if (mime.startsWith("video/")) {
+                    SmartVideoStreamEngine.startPrefetch(this, uri);
+                }
+
                 String ip = getDeviceLocalIp();
                 if (ip == null) {
                     runOnUiThread(() -> {
@@ -782,7 +769,6 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
 
-                String mime = detectMimeType(uri, fileName);
                 String resolution = mime.startsWith("video/") ? inspectVideoResolution(uri) : null;
                 final String resInfo = resolution != null ? " [" + resolution + "]" : "";
 
@@ -841,8 +827,8 @@ public class MainActivity extends AppCompatActivity {
 
                     runOnUiThread(() -> {
                         castStatusBar.setVisibility(View.VISIBLE);
-                        tvCastingTarget.setText(connectedTvName + resInfo + " • Stream Link Active");
-                        Toast.makeText(this, "Stream Link Sent: " + fileName + resInfo, Toast.LENGTH_SHORT).show();
+                        tvCastingTarget.setText(connectedTvName + resInfo + " • Smart Cache");
+                        Toast.makeText(this, "Smart Cache Casting: " + fileName + resInfo, Toast.LENGTH_SHORT).show();
                     });
                 } else {
                     CastTransportEngine.tryEnhancedCast(
@@ -860,7 +846,7 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     castStatusBar.setVisibility(View.VISIBLE);
-                    Toast.makeText(this, "Stream Link ready — tap bar for controls", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Smart Cache ready — tap bar for controls", Toast.LENGTH_SHORT).show();
                 });
             }
         });
@@ -1119,6 +1105,7 @@ public class MainActivity extends AppCompatActivity {
         mainHandler.removeCallbacks(loopMonitorRunnable);
         stopNsdScan();
         isServerRunning = false;
+        SmartVideoStreamEngine.clearCache();
         releaseHighPerfWifi();
         try {
             if (mediaServerSocket != null && !mediaServerSocket.isClosed()) {
