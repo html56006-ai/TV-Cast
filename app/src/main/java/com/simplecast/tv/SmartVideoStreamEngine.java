@@ -14,7 +14,8 @@ import java.util.concurrent.Executors;
 
 public class SmartVideoStreamEngine {
 
-    private static final int BUFFER_SIZE = 262144; // 256 KB
+    private static final int BUFFER_SIZE = 1048576; // 1 MB fast buffer
+    private static final long FAST_HEADSTART_BYTES = 16L * 1024L * 1024L; // 16 MB initial headstart
     private static final ExecutorService PREFETCH_POOL = Executors.newCachedThreadPool();
 
     private static volatile File activeCacheFile = null;
@@ -64,10 +65,11 @@ public class SmartVideoStreamEngine {
             OutputStream out
     ) throws Exception {
         File cache = activeCacheFile;
-        if (uri != null && uri.equals(activeSourceUri) && cache != null && cache.exists() && cache.length() > 0) {
-            long deadline = System.currentTimeMillis() + 15000L;
-            while (!prefetchComplete && cache.length() <= startByte && System.currentTimeMillis() < deadline) {
-                Thread.sleep(100L);
+        if (uri != null && uri.equals(activeSourceUri) && cache != null && cache.exists()) {
+            long minReadyBytes = Math.min(FAST_HEADSTART_BYTES, startByte + BUFFER_SIZE);
+            long deadline = System.currentTimeMillis() + 20000L;
+            while (!prefetchComplete && cache.length() < minReadyBytes && System.currentTimeMillis() < deadline) {
+                Thread.sleep(80L);
             }
 
             try (RandomAccessFile raf = new RandomAccessFile(cache, "r")) {
@@ -81,7 +83,7 @@ public class SmartVideoStreamEngine {
                         int read = raf.read(buf, 0, toRead);
                         if (read == -1) {
                             if (!prefetchComplete && System.currentTimeMillis() < deadline) {
-                                Thread.sleep(120L);
+                                Thread.sleep(80L);
                                 continue;
                             }
                             break;
