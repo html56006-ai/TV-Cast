@@ -64,7 +64,7 @@ import java.util.regex.Pattern;
 public class MainActivity extends AppCompatActivity {
 
     private static final int MEDIA_PORT = 8080;
-    private static final int STREAM_CHUNK_BYTES = 1048576; // 1 MB chunk
+    private static final int STREAM_CHUNK_BYTES = 524288;
     private static final long LOOP_CHECK_INTERVAL_MS = 8000L;
 
     private LinearLayout castStatusBar;
@@ -78,6 +78,7 @@ public class MainActivity extends AppCompatActivity {
     private String selectedMediaType = null;
     private boolean isLoopEnabled = false;
     private volatile boolean userManuallyStopped = false;
+    private volatile long streamSessionId = System.currentTimeMillis();
 
     private ServerSocket mediaServerSocket;
     private volatile boolean isServerRunning = false;
@@ -109,13 +110,22 @@ public class MainActivity extends AppCompatActivity {
                         } catch (Exception ignored) {
                         }
                         userManuallyStopped = false;
+                        streamSessionId = System.currentTimeMillis();
                         selectedMediaUri = uri;
                         String fileName = getFileNameFromUri(uri);
                         String mime = detectMimeType(uri, fileName);
-                        if (mime.startsWith("video/")) {
-                            SmartVideoStreamEngine.startPrefetch(this, uri);
-                        }
                         showCastingBar(fileName);
+
+                        if (mime.startsWith("video/")) {
+                            tvCastingTarget.setText("Optimizing video stream...");
+                            SmartVideoStreamEngine.prepareStreamAsync(this, uri, msg -> runOnUiThread(() -> {
+                                if (connectedTvName != null) {
+                                    tvCastingTarget.setText(connectedTvName + " • " + msg);
+                                } else {
+                                    tvCastingTarget.setText(msg + " — Tap Cast");
+                                }
+                            }));
+                        }
 
                         if (connectedTvName != null) {
                             castSelectedMediaToTv(uri, fileName);
@@ -204,7 +214,7 @@ public class MainActivity extends AppCompatActivity {
         try {
             WifiManager wifiManager = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
             if (wifiManager != null && highPerfWifiLock == null) {
-                highPerfWifiLock = wifiManager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "smart_cast_lock");
+                highPerfWifiLock = wifiManager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "universal_cast_lock");
                 highPerfWifiLock.setReferenceCounted(false);
                 if (!highPerfWifiLock.isHeld()) {
                     highPerfWifiLock.acquire();
@@ -433,22 +443,25 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private long getMediaLength(Uri uri) {
+        long rawLen = -1L;
         try (AssetFileDescriptor afd = getContentResolver().openAssetFileDescriptor(uri, "r")) {
             if (afd != null && afd.getLength() > 0) {
-                return afd.getLength();
+                rawLen = afd.getLength();
             }
         } catch (Exception ignored) {
         }
-        try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.SIZE}, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst()) {
-                int idx = cursor.getColumnIndex(OpenableColumns.SIZE);
-                if (idx != -1 && !cursor.isNull(idx)) {
-                    return cursor.getLong(idx);
+        if (rawLen <= 0) {
+            try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.SIZE}, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int idx = cursor.getColumnIndex(OpenableColumns.SIZE);
+                    if (idx != -1 && !cursor.isNull(idx)) {
+                        rawLen = cursor.getLong(idx);
+                    }
                 }
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
         }
-        return -1L;
+        return SmartVideoStreamEngine.getPreparedLength(uri, rawLen);
     }
 
     private String detectMimeType(Uri uri, String fileName) {
@@ -480,7 +493,7 @@ public class MainActivity extends AppCompatActivity {
     private void serveMediaSocket(Socket client) {
         acquireHighPerfWifi();
         try (Socket socket = client) {
-            socket.setSoTimeout(180000);
+            socket.setSoTimeout(300000);
             socket.setKeepAlive(true);
             socket.setTcpNoDelay(true);
             socket.setSendBufferSize(STREAM_CHUNK_BYTES * 2);
@@ -489,74 +502,89 @@ public class MainActivity extends AppCompatActivity {
                  OutputStream rawOut = socket.getOutputStream();
                  BufferedOutputStream out = new BufferedOutputStream(rawOut, STREAM_CHUNK_BYTES)) {
 
-                String requestLine = in.readLine();
-                if (requestLine == null) return;
+                while (!socket.isClosed()) {
+                    String requestLine = in.readLine();
+                    if (requestLine == null) break;
 
-                boolean isHead = requestLine.toUpperCase(Locale.US).startsWith("HEAD ");
-                String rangeHeader = null;
-                String line;
-                while ((line = in.readLine()) != null && !line.isEmpty()) {
-                    if (line.toLowerCase(Locale.US).startsWith("range:")) {
-                        rangeHeader = line.substring("range:".length()).trim();
+                    boolean isHead = requestLine.toUpperCase(Locale.US).startsWith("HEAD ");
+                    String rangeHeader = null;
+                    boolean clientWantsClose = false;
+                    String line;
+                    while ((line = in.readLine()) != null && !line.isEmpty()) {
+                        String lower = line.toLowerCase(Locale.US);
+                        if (lower.startsWith("range:")) {
+                            rangeHeader = line.substring("range:".length()).trim();
+                        } else if (lower.startsWith("connection:") && lower.contains("close")) {
+                            clientWantsClose = true;
+                        }
                     }
-                }
 
-                if (selectedMediaUri == null) {
-                    String notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                    out.write(notFound.getBytes(StandardCharsets.UTF_8));
+                    if (selectedMediaUri == null) {
+                        String notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        out.write(notFound.getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                        break;
+                    }
+
+                    String fileName = getFileNameFromUri(selectedMediaUri);
+                    String mimeType = detectMimeType(selectedMediaUri, fileName);
+                    if (mimeType.startsWith("video/")) {
+                        mimeType = "video/mp4"; // Always serve universal MP4 stream to all TVs
+                    }
+                    long totalLength = getMediaLength(selectedMediaUri);
+
+                    long startByte = 0;
+                    long endByte = totalLength > 0 ? totalLength - 1 : -1;
+                    boolean hasRange = false;
+
+                    if (rangeHeader != null && totalLength > 0 && rangeHeader.startsWith("bytes=")) {
+                        String spec = rangeHeader.substring("bytes=".length()).split(",")[0].trim();
+                        String[] parts = spec.split("-", 2);
+                        try {
+                            if (!parts[0].isEmpty()) {
+                                startByte = Long.parseLong(parts[0]);
+                            }
+                            if (parts.length > 1 && !parts[1].isEmpty()) {
+                                endByte = Long.parseLong(parts[1]);
+                            }
+                            if (startByte < 0) startByte = 0;
+                            if (endByte >= totalLength || endByte < startByte) endByte = totalLength - 1;
+                            if (startByte <= endByte) {
+                                hasRange = true;
+                            }
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+
+                    long bytesToSend = (totalLength > 0 && endByte >= startByte) ? (endByte - startByte + 1) : -1;
+
+                    StringBuilder headers = new StringBuilder();
+                    if (hasRange && totalLength > 0) {
+                        headers.append("HTTP/1.1 206 Partial Content\r\n");
+                        headers.append("Content-Range: bytes ").append(startByte).append("-").append(endByte).append("/").append(totalLength).append("\r\n");
+                    } else {
+                        headers.append("HTTP/1.1 200 OK\r\n");
+                    }
+                    headers.append("Content-Type: ").append(mimeType).append("\r\n");
+                    headers.append("Accept-Ranges: bytes\r\n");
+                    headers.append("transferMode.dlna.org: Streaming\r\n");
+                    headers.append("contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\n");
+                    if (bytesToSend > 0) {
+                        headers.append("Content-Length: ").append(bytesToSend).append("\r\n");
+                        headers.append(clientWantsClose ? "Connection: close\r\n\r\n" : "Connection: keep-alive\r\n\r\n");
+                    } else {
+                        headers.append("Connection: close\r\n\r\n");
+                    }
+                    out.write(headers.toString().getBytes(StandardCharsets.UTF_8));
                     out.flush();
-                    return;
-                }
 
-                String fileName = getFileNameFromUri(selectedMediaUri);
-                String mimeType = detectMimeType(selectedMediaUri, fileName);
-                long totalLength = getMediaLength(selectedMediaUri);
-
-                long startByte = 0;
-                long endByte = totalLength > 0 ? totalLength - 1 : -1;
-                boolean hasRange = false;
-
-                if (rangeHeader != null && totalLength > 0 && rangeHeader.startsWith("bytes=")) {
-                    String spec = rangeHeader.substring("bytes=".length()).split(",")[0].trim();
-                    String[] parts = spec.split("-", 2);
-                    try {
-                        if (!parts[0].isEmpty()) {
-                            startByte = Long.parseLong(parts[0]);
-                        }
-                        if (parts.length > 1 && !parts[1].isEmpty()) {
-                            endByte = Long.parseLong(parts[1]);
-                        }
-                        if (startByte < 0) startByte = 0;
-                        if (endByte >= totalLength || endByte < startByte) endByte = totalLength - 1;
-                        if (startByte <= endByte) {
-                            hasRange = true;
-                        }
-                    } catch (NumberFormatException ignored) {
+                    if (!isHead) {
+                        SmartVideoStreamEngine.streamRangeToOutput(this, selectedMediaUri, startByte, bytesToSend, out);
                     }
-                }
 
-                long bytesToSend = (totalLength > 0 && endByte >= startByte) ? (endByte - startByte + 1) : -1;
-
-                StringBuilder headers = new StringBuilder();
-                if (hasRange && totalLength > 0) {
-                    headers.append("HTTP/1.1 206 Partial Content\r\n");
-                    headers.append("Content-Range: bytes ").append(startByte).append("-").append(endByte).append("/").append(totalLength).append("\r\n");
-                } else {
-                    headers.append("HTTP/1.1 200 OK\r\n");
-                }
-                headers.append("Content-Type: ").append(mimeType).append("\r\n");
-                headers.append("Accept-Ranges: bytes\r\n");
-                headers.append("transferMode.dlna.org: Streaming\r\n");
-                headers.append("contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\n");
-                if (bytesToSend > 0) {
-                    headers.append("Content-Length: ").append(bytesToSend).append("\r\n");
-                }
-                headers.append("Connection: close\r\n\r\n");
-                out.write(headers.toString().getBytes(StandardCharsets.UTF_8));
-                out.flush();
-
-                if (!isHead) {
-                    SmartVideoStreamEngine.streamRangeToOutput(this, selectedMediaUri, startByte, bytesToSend, out);
+                    if (clientWantsClose || bytesToSend <= 0) {
+                        break;
+                    }
                 }
             }
         } catch (Exception ignored) {
@@ -758,8 +786,19 @@ public class MainActivity extends AppCompatActivity {
                 acquireHighPerfWifi();
                 startMediaEngine();
                 String mime = detectMimeType(uri, fileName);
-                if (mime.startsWith("video/")) {
-                    SmartVideoStreamEngine.startPrefetch(this, uri);
+                boolean isVideo = mime.startsWith("video/");
+
+                if (isVideo) {
+                    runOnUiThread(() -> {
+                        castStatusBar.setVisibility(View.VISIBLE);
+                        tvCastingTarget.setText(connectedTvName + " • Optimizing for TV...");
+                    });
+                    // Prepare universal stream before sending URL to TV so TV never disconnects!
+                    UniversalMediaTranscoder.prepareUniversalVideo(this, uri, msg -> runOnUiThread(() ->
+                            tvCastingTarget.setText(connectedTvName + " • " + msg)
+                    ));
+                    SmartVideoStreamEngine.prepareStreamAsync(this, uri, null);
+                    mime = "video/mp4";
                 }
 
                 String ip = getDeviceLocalIp();
@@ -771,7 +810,7 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
 
-                String resolution = mime.startsWith("video/") ? inspectVideoResolution(uri) : null;
+                String resolution = isVideo ? inspectVideoResolution(uri) : null;
                 final String resInfo = resolution != null ? " [" + resolution + "]" : "";
 
                 String controlUrl = findAvTransportControlUrl(connectedTvLocation);
@@ -786,7 +825,9 @@ public class MainActivity extends AppCompatActivity {
                 String upnpClass = mime.startsWith("image/") ? "object.item.imageItem"
                         : (mime.startsWith("audio/") ? "object.item.audioItem" : "object.item.videoItem");
                 String dlnaProtocol = "http-get:*:" + mime + ":DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000";
-                String streamUrl = "http://" + ip + ":" + MEDIA_PORT + "/media";
+                String ext = isVideo ? ".mp4" : (mime.startsWith("image/") ? ".jpg" : ".mp3");
+                String streamUrl = "http://" + ip + ":" + MEDIA_PORT + "/stream_" + streamSessionId + ext;
+
                 String metadata = "&lt;DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" " +
                         "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" " +
                         "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"&gt;" +
@@ -829,8 +870,8 @@ public class MainActivity extends AppCompatActivity {
 
                     runOnUiThread(() -> {
                         castStatusBar.setVisibility(View.VISIBLE);
-                        tvCastingTarget.setText(connectedTvName + resInfo + " • Turbo Cache");
-                        Toast.makeText(this, "Turbo Casting: " + fileName + resInfo, Toast.LENGTH_SHORT).show();
+                        tvCastingTarget.setText(connectedTvName + resInfo + " • Universal Stream");
+                        Toast.makeText(this, "Universal Stream: " + fileName + resInfo, Toast.LENGTH_SHORT).show();
                     });
                 } else {
                     CastTransportEngine.tryEnhancedCast(
@@ -848,7 +889,7 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     castStatusBar.setVisibility(View.VISIBLE);
-                    Toast.makeText(this, "Turbo Cache ready — tap bar for controls", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Universal Stream ready — tap bar for controls", Toast.LENGTH_SHORT).show();
                 });
             }
         });
