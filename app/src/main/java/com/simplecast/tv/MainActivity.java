@@ -61,8 +61,9 @@ import java.util.regex.Pattern;
 public class MainActivity extends AppCompatActivity {
 
     private static final int MEDIA_PORT = 8080;
-    private static final int HEAVY_STREAM_BUFFER_BYTES = 2097152;
-    private static final long LOOP_CHECK_INTERVAL_MS = 6000L;
+    private static final int TURBO_BUFFER_BYTES = 16777216;
+    private static final int CHUNK_WRITE_BYTES = 1048576;
+    private static final long LOOP_CHECK_INTERVAL_MS = 5000L;
 
     private LinearLayout castStatusBar;
     private ImageView imgCastingThumb;
@@ -78,6 +79,7 @@ public class MainActivity extends AppCompatActivity {
 
     private ServerSocket mediaServerSocket;
     private volatile boolean isServerRunning = false;
+    private WifiManager.WifiLock highPerfWifiLock = null;
 
     private final ExecutorService executorService = Executors.newCachedThreadPool();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -121,6 +123,7 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
+        acquireHighPerfWifi();
         startMediaEngine();
 
         ImageButton btnCastTop = findViewById(R.id.btnCastTop);
@@ -188,9 +191,33 @@ public class MainActivity extends AppCompatActivity {
         mainHandler.postDelayed(loopMonitorRunnable, LOOP_CHECK_INTERVAL_MS);
     }
 
+    private void acquireHighPerfWifi() {
+        try {
+            WifiManager wifiManager = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+            if (wifiManager != null && highPerfWifiLock == null) {
+                highPerfWifiLock = wifiManager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "dlna_turbo_wifi_lock");
+                highPerfWifiLock.setReferenceCounted(false);
+                if (!highPerfWifiLock.isHeld()) {
+                    highPerfWifiLock.acquire();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void releaseHighPerfWifi() {
+        try {
+            if (highPerfWifiLock != null && highPerfWifiLock.isHeld()) {
+                highPerfWifiLock.release();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        acquireHighPerfWifi();
         if (selectedMediaUri != null && !userManuallyStopped && castStatusBar != null) {
             castStatusBar.setVisibility(View.VISIBLE);
         }
@@ -274,7 +301,7 @@ public class MainActivity extends AppCompatActivity {
         tvTitle.setText("Media Controls (" + getFileNameFromUri(selectedMediaUri) + ")");
 
         List<String> actions = new ArrayList<>();
-        actions.add("Replay / Play on TV (Heavy DLNA Engine)");
+        actions.add("Replay / Play on TV (DLNA Turbo 16MB)");
         actions.add("Pause on TV");
         actions.add("Loop Video: " + (isLoopEnabled ? "ON (Tap to turn OFF)" : "OFF (Tap to turn ON)"));
         actions.add("Inspect Photo (Zoom / Pan)");
@@ -387,7 +414,7 @@ public class MainActivity extends AppCompatActivity {
             try {
                 mediaServerSocket = new ServerSocket(MEDIA_PORT);
                 mediaServerSocket.setReuseAddress(true);
-                mediaServerSocket.setReceiveBufferSize(HEAVY_STREAM_BUFFER_BYTES);
+                mediaServerSocket.setReceiveBufferSize(TURBO_BUFFER_BYTES);
                 while (isServerRunning && !mediaServerSocket.isClosed()) {
                     Socket client = mediaServerSocket.accept();
                     executorService.execute(() -> serveMediaSocket(client));
@@ -441,15 +468,17 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void serveMediaSocket(Socket client) {
+        acquireHighPerfWifi();
         try (Socket socket = client) {
-            socket.setSoTimeout(90000);
+            socket.setSoTimeout(180000);
             socket.setKeepAlive(true);
             socket.setTcpNoDelay(true);
-            socket.setSendBufferSize(HEAVY_STREAM_BUFFER_BYTES);
+            socket.setSendBufferSize(TURBO_BUFFER_BYTES);
+            socket.setReceiveBufferSize(TURBO_BUFFER_BYTES);
 
             try (BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
                  OutputStream rawOut = socket.getOutputStream();
-                 BufferedOutputStream out = new BufferedOutputStream(rawOut, HEAVY_STREAM_BUFFER_BYTES)) {
+                 BufferedOutputStream out = new BufferedOutputStream(rawOut, TURBO_BUFFER_BYTES)) {
 
                 String requestLine = in.readLine();
                 if (requestLine == null) return;
@@ -525,7 +554,7 @@ public class MainActivity extends AppCompatActivity {
                                 if (s <= 0) break;
                                 skipped += s;
                             }
-                            byte[] buffer = new byte[HEAVY_STREAM_BUFFER_BYTES];
+                            byte[] buffer = new byte[CHUNK_WRITE_BYTES];
                             long remaining = bytesToSend > 0 ? bytesToSend : Long.MAX_VALUE;
                             while (remaining > 0) {
                                 int toRead = (int) Math.min(buffer.length, remaining);
@@ -723,6 +752,7 @@ public class MainActivity extends AppCompatActivity {
 
         executorService.execute(() -> {
             try {
+                acquireHighPerfWifi();
                 startMediaEngine();
                 String ip = getDeviceLocalIp();
                 if (ip == null) {
@@ -775,7 +805,7 @@ public class MainActivity extends AppCompatActivity {
                         "\"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"",
                         setUriBody);
                 if (status != 200) {
-                    Thread.sleep(250);
+                    Thread.sleep(200);
                     status = sendSoapRequest(controlUrl,
                             "\"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"",
                             setUriBody);
@@ -798,8 +828,8 @@ public class MainActivity extends AppCompatActivity {
 
                     runOnUiThread(() -> {
                         castStatusBar.setVisibility(View.VISIBLE);
-                        tvCastingTarget.setText(connectedTvName + resInfo + (isLoopEnabled ? " • Loop" : " • DLNA 2MB"));
-                        Toast.makeText(this, "Heavy DLNA Casting: " + fileName + resInfo, Toast.LENGTH_SHORT).show();
+                        tvCastingTarget.setText(connectedTvName + resInfo + (isLoopEnabled ? " • Loop 16MB" : " • Turbo 16MB"));
+                        Toast.makeText(this, "Turbo DLNA 16MB: " + fileName + resInfo, Toast.LENGTH_SHORT).show();
                     });
                 } else {
                     CastTransportEngine.tryEnhancedCast(
@@ -817,7 +847,7 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     castStatusBar.setVisibility(View.VISIBLE);
-                    Toast.makeText(this, "Heavy DLNA Engine ready — tap bar for controls", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Turbo DLNA 16MB ready — tap bar for controls", Toast.LENGTH_SHORT).show();
                 });
             }
         });
@@ -855,8 +885,8 @@ public class MainActivity extends AppCompatActivity {
         URL url = new URL(controlUrl);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(12000);
-        conn.setReadTimeout(12000);
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(15000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"");
         conn.setRequestProperty("SOAPACTION", soapAction);
@@ -874,8 +904,8 @@ public class MainActivity extends AppCompatActivity {
         URL url = new URL(controlUrl);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(6000);
-        conn.setReadTimeout(6000);
+        conn.setConnectTimeout(8000);
+        conn.setReadTimeout(8000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"");
         conn.setRequestProperty("SOAPACTION", soapAction);
@@ -1032,6 +1062,7 @@ public class MainActivity extends AppCompatActivity {
         super.onDestroy();
         mainHandler.removeCallbacks(loopMonitorRunnable);
         isServerRunning = false;
+        releaseHighPerfWifi();
         try {
             if (mediaServerSocket != null && !mediaServerSocket.isClosed()) {
                 mediaServerSocket.close();
