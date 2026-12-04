@@ -64,7 +64,7 @@ import java.util.regex.Pattern;
 public class MainActivity extends AppCompatActivity {
 
     private static final int MEDIA_PORT = 8080;
-    private static final int STREAM_CHUNK_BYTES = 262144;
+    private static final int STREAM_CHUNK_BYTES = 1048576; // 1 MB chunk
     private static final long LOOP_CHECK_INTERVAL_MS = 8000L;
 
     private LinearLayout castStatusBar;
@@ -454,7 +454,7 @@ public class MainActivity extends AppCompatActivity {
     private String detectMimeType(Uri uri, String fileName) {
         ContentResolver resolver = getContentResolver();
         String mime = resolver.getType(uri);
-        if (mime != null && !mime.trim().isEmpty()) {
+        if (mime != null && !mime.trim().isEmpty() && !mime.equals("application/octet-stream")) {
             return mime;
         }
         String lowerName = fileName != null ? fileName.toLowerCase(Locale.US) : "";
@@ -464,6 +464,8 @@ public class MainActivity extends AppCompatActivity {
         if (lowerName.endsWith(".mov")) return "video/quicktime";
         if (lowerName.endsWith(".3gp")) return "video/3gpp";
         if (lowerName.endsWith(".webm")) return "video/webm";
+        if (lowerName.endsWith(".ts") || lowerName.endsWith(".m2ts")) return "video/mp2t";
+        if (lowerName.endsWith(".flv")) return "video/x-flv";
         if (lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg")) return "image/jpeg";
         if (lowerName.endsWith(".png")) return "image/png";
         if (lowerName.endsWith(".webp")) return "image/webp";
@@ -472,16 +474,16 @@ public class MainActivity extends AppCompatActivity {
         if ("video/*".equals(selectedMediaType)) return "video/mp4";
         if ("image/*".equals(selectedMediaType)) return "image/jpeg";
         if ("audio/*".equals(selectedMediaType)) return "audio/mpeg";
-        return "application/octet-stream";
+        return "video/mp4";
     }
 
     private void serveMediaSocket(Socket client) {
         acquireHighPerfWifi();
         try (Socket socket = client) {
-            socket.setSoTimeout(120000);
+            socket.setSoTimeout(180000);
             socket.setKeepAlive(true);
             socket.setTcpNoDelay(true);
-            socket.setSendBufferSize(STREAM_CHUNK_BYTES * 4);
+            socket.setSendBufferSize(STREAM_CHUNK_BYTES * 2);
 
             try (BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
                  OutputStream rawOut = socket.getOutputStream();
@@ -827,8 +829,8 @@ public class MainActivity extends AppCompatActivity {
 
                     runOnUiThread(() -> {
                         castStatusBar.setVisibility(View.VISIBLE);
-                        tvCastingTarget.setText(connectedTvName + resInfo + " • Smart Cache");
-                        Toast.makeText(this, "Smart Cache Casting: " + fileName + resInfo, Toast.LENGTH_SHORT).show();
+                        tvCastingTarget.setText(connectedTvName + resInfo + " • Turbo Cache");
+                        Toast.makeText(this, "Turbo Casting: " + fileName + resInfo, Toast.LENGTH_SHORT).show();
                     });
                 } else {
                     CastTransportEngine.tryEnhancedCast(
@@ -846,7 +848,7 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     castStatusBar.setVisibility(View.VISIBLE);
-                    Toast.makeText(this, "Smart Cache ready — tap bar for controls", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Turbo Cache ready — tap bar for controls", Toast.LENGTH_SHORT).show();
                 });
             }
         });
