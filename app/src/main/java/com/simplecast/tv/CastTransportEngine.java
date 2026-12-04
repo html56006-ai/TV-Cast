@@ -26,12 +26,11 @@ public class CastTransportEngine {
             String controlUrl = findControlUrl(locationUrl);
             if (controlUrl != null) {
                 String safeUrl = escapeXml(streamUrl);
-                String safeTitle = escapeXml(title != null ? title : "Cast Media");
+                String safeTitle = escapeXml(title != null ? title : "Stream Media");
                 String safeMime = escapeXml(mimeType != null ? mimeType : "video/mp4");
 
                 String[] protocolVariants = new String[]{
-                        "http-get:*:" + safeMime + ":DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000",
-                        "http-get:*:video/mp4:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000",
+                        "http-get:*:" + safeMime + ":*",
                         "http-get:*:video/mp4:*",
                         "http-get:*:video/*:*",
                         "http-get:*:*:*"
@@ -79,7 +78,7 @@ public class CastTransportEngine {
                                     "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"",
                                     play);
                             if (playCode == 200) {
-                                callback.onComplete(true, "DLNA Smooth Stream");
+                                callback.onComplete(true, "Direct Stream Active");
                                 return;
                             }
                         }
@@ -90,7 +89,7 @@ public class CastTransportEngine {
         }
 
         AlternativeStreamHelper.pushFallbackStream(locationUrl, streamUrl, title, (ok, msg) -> {
-            callback.onComplete(ok, ok ? "DLNA Smooth Active" : "DLNA Ready");
+            callback.onComplete(ok, ok ? "Direct Stream Ready" : "Stream Ready");
         });
     }
 
