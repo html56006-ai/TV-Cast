@@ -30,17 +30,18 @@ public class UniversalMediaTranscoder {
         }
 
         if (!needsTranscoding(context, sourceUri)) {
-            if (listener != null) listener.onStatus("Direct Universal MP4 Ready");
+            if (listener != null) listener.onStatus("Direct Stream Ready");
             return null;
         }
 
-        if (listener != null) listener.onStatus("Optimizing video for all TVs...");
+        if (listener != null) listener.onStatus("Normalizing video for TV...");
 
         MediaExtractor videoExtractor = null;
         MediaExtractor audioExtractor = null;
         MediaCodec decoder = null;
         MediaCodec encoder = null;
         MediaMuxer muxer = null;
+        boolean muxerStarted = false;
 
         try {
             videoExtractor = new MediaExtractor();
@@ -52,15 +53,18 @@ public class UniversalMediaTranscoder {
             videoExtractor.selectTrack(videoTrackIdx);
             MediaFormat inputVideoFormat = videoExtractor.getTrackFormat(videoTrackIdx);
             String inputMime = inputVideoFormat.getString(MediaFormat.KEY_MIME);
-            int srcWidth = inputVideoFormat.getInteger(MediaFormat.KEY_WIDTH);
-            int srcHeight = inputVideoFormat.getInteger(MediaFormat.KEY_HEIGHT);
+            if (inputMime == null) return null;
+
+            int srcWidth = inputVideoFormat.containsKey(MediaFormat.KEY_WIDTH)
+                    ? inputVideoFormat.getInteger(MediaFormat.KEY_WIDTH) : 1280;
+            int srcHeight = inputVideoFormat.containsKey(MediaFormat.KEY_HEIGHT)
+                    ? inputVideoFormat.getInteger(MediaFormat.KEY_HEIGHT) : 720;
 
             int rotation = 0;
             if (inputVideoFormat.containsKey(MediaFormat.KEY_ROTATION)) {
                 rotation = inputVideoFormat.getInteger(MediaFormat.KEY_ROTATION);
             }
 
-            // Normalize heavy/portrait frames into lightweight universal 720p landscape/standard dimensions (even multiples of 16)
             int maxDim = 1280;
             int outWidth = srcWidth;
             int outHeight = srcHeight;
@@ -74,7 +78,7 @@ public class UniversalMediaTranscoder {
 
             MediaFormat outputVideoFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outWidth, outHeight);
             outputVideoFormat.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            outputVideoFormat.setInteger(MediaFormat.KEY_BIT_RATE, 2200000); // 2.2 Mbps YouTube-style lightweight smooth bitrate
+            outputVideoFormat.setInteger(MediaFormat.KEY_BIT_RATE, 2000000);
             outputVideoFormat.setInteger(MediaFormat.KEY_FRAME_RATE, 30);
             outputVideoFormat.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
 
@@ -92,15 +96,13 @@ public class UniversalMediaTranscoder {
                 muxer.setOrientationHint(rotation);
             }
 
-            // Setup Audio pass-through if AAC/MP4 compatible
             audioExtractor = new MediaExtractor();
             audioExtractor.setDataSource(context, sourceUri, null);
             int audioTrackIdx = selectTrack(audioExtractor, "audio/");
             int muxerAudioTrack = -1;
-            MediaFormat audioFormat = null;
             if (audioTrackIdx >= 0) {
                 audioExtractor.selectTrack(audioTrackIdx);
-                audioFormat = audioExtractor.getTrackFormat(audioTrackIdx);
+                MediaFormat audioFormat = audioExtractor.getTrackFormat(audioTrackIdx);
                 String aMime = audioFormat.getString(MediaFormat.KEY_MIME);
                 if (MediaFormat.MIMETYPE_AUDIO_AAC.equals(aMime)) {
                     muxerAudioTrack = muxer.addTrack(audioFormat);
@@ -114,14 +116,12 @@ public class UniversalMediaTranscoder {
             boolean extractorDone = false;
             boolean decoderDone = false;
             boolean encoderDone = false;
-            boolean muxerStarted = false;
             int muxerVideoTrack = -1;
 
             long startTimeMs = System.currentTimeMillis();
 
             while (!encoderDone) {
-                // Safety timeout (45 seconds max so phone never hangs)
-                if (System.currentTimeMillis() - startTimeMs > 45000L) {
+                if (System.currentTimeMillis() - startTimeMs > 30000L) {
                     break;
                 }
 
@@ -177,7 +177,34 @@ public class UniversalMediaTranscoder {
                 }
             }
 
-            // Copy audio samples cleanly if muxer started and AAC audio exists
+            if (!encoderDone && muxerStarted) {
+                try {
+                    encoder.signalEndOfInputStream();
+                    int drainTries = 0;
+                    while (drainTries < 20) {
+                        int encOutIdx = encoder.dequeueOutputBuffer(encoderInfo, 3000);
+                        if (encOutIdx >= 0) {
+                            ByteBuffer encodedData = encoder.getOutputBuffer(encOutIdx);
+                            if ((encoderInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                                encoderInfo.size = 0;
+                            }
+                            if (encoderInfo.size > 0 && encodedData != null) {
+                                encodedData.position(encoderInfo.offset);
+                                encodedData.limit(encoderInfo.offset + encoderInfo.size);
+                                muxer.writeSampleData(muxerVideoTrack, encodedData, encoderInfo);
+                            }
+                            encoder.releaseOutputBuffer(encOutIdx, false);
+                            if ((encoderInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                break;
+                            }
+                        } else {
+                            drainTries++;
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+
             if (muxerStarted && muxerAudioTrack >= 0 && audioTrackIdx >= 0) {
                 ByteBuffer audioBuf = ByteBuffer.allocate(256 * 1024);
                 MediaCodec.BufferInfo audioInfo = new MediaCodec.BufferInfo();
@@ -196,18 +223,25 @@ public class UniversalMediaTranscoder {
 
             if (muxerStarted) {
                 muxer.stop();
+                muxerStarted = false;
             }
-            if (outFile.exists() && outFile.length() > 10240) {
-                if (listener != null) listener.onStatus("Universal Stream Ready");
+
+            if (outFile.exists() && outFile.length() > 32768) {
+                if (listener != null) listener.onStatus("Normalized Stream Ready");
                 return outFile;
             }
         } catch (Exception ignored) {
         } finally {
             try { if (decoder != null) { decoder.stop(); decoder.release(); } } catch (Exception ignored) {}
             try { if (encoder != null) { encoder.stop(); encoder.release(); } } catch (Exception ignored) {}
-            try { if (muxer != null) { muxer.release(); } } catch (Exception ignored) {}
+            try { if (muxer != null) { if (muxerStarted) { try { muxer.stop(); } catch (Exception ignored) {} } muxer.release(); } } catch (Exception ignored) {}
             try { if (videoExtractor != null) { videoExtractor.release(); } } catch (Exception ignored) {}
             try { if (audioExtractor != null) { audioExtractor.release(); } } catch (Exception ignored) {}
+        }
+
+        if (outFile.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            outFile.delete();
         }
         return null;
     }
@@ -225,7 +259,6 @@ public class UniversalMediaTranscoder {
             int h = hStr != null ? Integer.parseInt(hStr) : 0;
             long bitrate = bitrateStr != null ? Long.parseLong(bitrateStr) : 0L;
 
-            // Transcode if portrait/non-standard tall frame, heavy resolution (>720p), high bitrate (>4 Mbps), or non-MP4 container
             if (h > w) return true;
             if (w > 1280 || h > 720) return true;
             if (bitrate > 4500000L) return true;
