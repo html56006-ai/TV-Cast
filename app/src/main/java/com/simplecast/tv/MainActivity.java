@@ -1174,3 +1174,36 @@ public class MainActivity extends AppCompatActivity {
                     int displayIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
                     if (displayIdx != -1) {
                         result = cursor.getString(displayIdx);
+                    } else {
+                        int mediaIdx = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME);
+                        if (mediaIdx != -1) {
+                            result = cursor.getString(mediaIdx);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (result == null) {
+            result = uri.getLastPathSegment();
+        }
+        return result != null ? result : "Selected File";
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        mainHandler.removeCallbacks(loopMonitorRunnable);
+        stopNsdScan();
+        isServerRunning = false;
+        SmartVideoStreamEngine.clearCache();
+        releaseHighPerfWifi();
+        try {
+            if (mediaServerSocket != null && !mediaServerSocket.isClosed()) {
+                mediaServerSocket.close();
+            }
+        } catch (Exception ignored) {
+        }
+        executorService.shutdownNow();
+    }
+}
