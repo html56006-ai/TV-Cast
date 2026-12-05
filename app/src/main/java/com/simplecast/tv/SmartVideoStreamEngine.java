@@ -14,14 +14,14 @@ import java.util.concurrent.Executors;
 
 public class SmartVideoStreamEngine {
 
-    private static final int BUFFER_SIZE = 524288; // 512 KB smooth network packet pacing
+    private static final int BUFFER_SIZE = 524288; // 512 KB
     private static final ExecutorService ENGINE_POOL = Executors.newCachedThreadPool();
 
     private static volatile File readyStreamFile = null;
     private static volatile Uri activeSourceUri = null;
     private static volatile boolean fileFullyReady = false;
 
-    public static synchronized void prepareStreamAsync(
+    public static synchronized void prepareStreamBlocking(
             Context context,
             Uri uri,
             UniversalMediaTranscoder.ProgressListener listener
@@ -36,47 +36,55 @@ public class SmartVideoStreamEngine {
         fileFullyReady = false;
         readyStreamFile = null;
 
-        final Context appContext = context.getApplicationContext();
+        Context appContext = context.getApplicationContext();
 
-        ENGINE_POOL.execute(() -> {
-            try {
-                // Step 1: Try Universal Hardware Transcoding for heavy / portrait / MKV / WEBM / 3GP files
-                File transcoded = UniversalMediaTranscoder.prepareUniversalVideo(appContext, uri, listener);
-                if (transcoded != null && transcoded.exists() && transcoded.length() > 10240) {
-                    readyStreamFile = transcoded;
-                    fileFullyReady = true;
-                    return;
-                }
+        try {
+            File transcoded = UniversalMediaTranscoder.prepareUniversalVideo(appContext, uri, listener);
+            if (transcoded != null && transcoded.exists() && transcoded.length() > 32768) {
+                readyStreamFile = transcoded;
+                fileFullyReady = true;
+                return;
+            }
 
-                // Step 2: Fast local file mirror so RandomAccessFile serves instant ranges without disconnect
-                File rawMirror = new File(appContext.getCacheDir(), "fast_direct_stream.mp4");
-                if (rawMirror.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    rawMirror.delete();
-                }
-                readyStreamFile = rawMirror;
+            File rawMirror = new File(appContext.getCacheDir(), "fast_direct_stream.mp4");
+            if (rawMirror.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                rawMirror.delete();
+            }
 
-                try (InputStream in = appContext.getContentResolver().openInputStream(uri);
-                     FileOutputStream fos = new FileOutputStream(rawMirror);
-                     BufferedOutputStream bos = new BufferedOutputStream(fos, BUFFER_SIZE)) {
-                    if (in == null) return;
+            try (InputStream in = appContext.getContentResolver().openInputStream(uri);
+                 FileOutputStream fos = new FileOutputStream(rawMirror);
+                 BufferedOutputStream bos = new BufferedOutputStream(fos, BUFFER_SIZE)) {
+                if (in != null) {
                     byte[] buf = new byte[BUFFER_SIZE];
                     int read;
                     while ((read = in.read(buf, 0, buf.length)) != -1) {
                         bos.write(buf, 0, read);
                     }
                     bos.flush();
-                    fileFullyReady = true;
-                    if (listener != null) listener.onStatus("Fast Stream Ready");
                 }
-            } catch (Exception ignored) {
             }
-        });
+
+            if (rawMirror.exists() && rawMirror.length() > 0) {
+                readyStreamFile = rawMirror;
+                fileFullyReady = true;
+                if (listener != null) listener.onStatus("Direct Stream Ready");
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static void prepareStreamAsync(
+            Context context,
+            Uri uri,
+            UniversalMediaTranscoder.ProgressListener listener
+    ) {
+        ENGINE_POOL.execute(() -> prepareStreamBlocking(context, uri, listener));
     }
 
     public static long getPreparedLength(Uri uri, long fallbackLength) {
         File f = readyStreamFile;
-        if (uri != null && uri.equals(activeSourceUri) && f != null && f.exists() && fileFullyReady) {
+        if (uri != null && uri.equals(activeSourceUri) && f != null && f.exists() && fileFullyReady && f.length() > 0) {
             return f.length();
         }
         return fallbackLength;
@@ -89,19 +97,14 @@ public class SmartVideoStreamEngine {
             long bytesToSend,
             OutputStream out
     ) throws Exception {
-        // Wait briefly if universal file is still finishing initial optimization
-        long waitDeadline = System.currentTimeMillis() + 12000L;
-        while (uri != null && uri.equals(activeSourceUri) && readyStreamFile == null && System.currentTimeMillis() < waitDeadline) {
+        long deadline = System.currentTimeMillis() + 15000L;
+        while (uri != null && uri.equals(activeSourceUri) && (!fileFullyReady || readyStreamFile == null)
+                && System.currentTimeMillis() < deadline) {
             Thread.sleep(100L);
         }
 
         File target = readyStreamFile;
-        if (uri != null && uri.equals(activeSourceUri) && target != null && target.exists()) {
-            long dataDeadline = System.currentTimeMillis() + 20000L;
-            while (!fileFullyReady && target.length() <= startByte && System.currentTimeMillis() < dataDeadline) {
-                Thread.sleep(80L);
-            }
-
+        if (uri != null && uri.equals(activeSourceUri) && target != null && target.exists() && fileFullyReady) {
             try (RandomAccessFile raf = new RandomAccessFile(target, "r")) {
                 long fileLen = raf.length();
                 if (startByte < fileLen) {
@@ -111,26 +114,19 @@ public class SmartVideoStreamEngine {
                     while (remaining > 0) {
                         int toRead = (int) Math.min(buf.length, remaining);
                         int read = raf.read(buf, 0, toRead);
-                        if (read == -1) {
-                            if (!fileFullyReady && System.currentTimeMillis() < dataDeadline) {
-                                Thread.sleep(80L);
-                                continue;
-                            }
-                            break;
-                        }
+                        if (read == -1) break;
                         out.write(buf, 0, read);
-                        out.flush();
                         if (bytesToSend > 0) {
                             remaining -= read;
                         }
                     }
+                    out.flush();
                     return;
                 }
             } catch (Exception ignored) {
             }
         }
 
-        // Direct fallback stream
         try (InputStream stream = context.getContentResolver().openInputStream(uri)) {
             if (stream == null) return;
             long toSkip = startByte;
@@ -147,11 +143,11 @@ public class SmartVideoStreamEngine {
                 int read = stream.read(buffer, 0, toRead);
                 if (read == -1) break;
                 out.write(buffer, 0, read);
-                out.flush();
                 if (bytesToSend > 0) {
                     remaining -= read;
                 }
             }
+            out.flush();
         }
     }
 
