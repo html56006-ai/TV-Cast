@@ -40,6 +40,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -319,6 +320,7 @@ public class MainActivity extends AppCompatActivity {
         actions.add("Pause on TV");
         actions.add("Loop Video: " + (isLoopEnabled ? "ON (Tap to turn OFF)" : "OFF (Tap to turn ON)"));
         actions.add("Inspect Photo (Zoom / Pan)");
+        actions.add("Convert to Lite MP4 (Low Buffering)");
 
         ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, actions) {
             @Override
@@ -353,6 +355,27 @@ public class MainActivity extends AppCompatActivity {
             } else if (position == 3) {
                 dialog.dismiss();
                 openPhotoZoomDialog();
+            } else if (position == 4) {
+                if (selectedMediaUri != null) {
+                    dialog.dismiss();
+                    Toast.makeText(this, "Converting video to Lite MP4...", Toast.LENGTH_SHORT).show();
+                    executorService.execute(() -> {
+                        File liteFile = VideoTranscoderHelper.transcodeToLiteMp4(this, selectedMediaUri);
+                        runOnUiThread(() -> {
+                            if (liteFile != null && liteFile.exists()) {
+                                Uri liteUri = Uri.fromFile(liteFile);
+                                selectedMediaUri = liteUri;
+                                selectedMediaType = "video/*";
+                                streamSessionId = System.currentTimeMillis();
+                                showCastingBar(liteFile.getName());
+                                castSelectedMediaToTv(liteUri, liteFile.getName());
+                                Toast.makeText(this, "Lite MP4 ready & sent to TV", Toast.LENGTH_SHORT).show();
+                            } else {
+                                Toast.makeText(this, "Could not transcode this format; playing original", Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                    });
+                }
             }
         });
 
@@ -457,6 +480,12 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private long getMediaLength(Uri uri, boolean isVideo) {
+        if ("file".equalsIgnoreCase(uri.getScheme()) && uri.getPath() != null) {
+            File f = new File(uri.getPath());
+            if (f.exists() && f.length() > 0) {
+                return f.length();
+            }
+        }
         long rawLen = -1L;
         try (AssetFileDescriptor afd = getContentResolver().openAssetFileDescriptor(uri, "r")) {
             if (afd != null && afd.getLength() > 0) {
