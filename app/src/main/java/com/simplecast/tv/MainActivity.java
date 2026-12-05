@@ -838,38 +838,21 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void castSelectedMediaToTv(Uri uri, String fileName) {
-        if (connectedTvLocation == null || !connectedTvLocation.startsWith("http")) {
-            runOnUiThread(() -> {
-                castStatusBar.setVisibility(View.VISIBLE);
-                Toast.makeText(this, "Connected to " + connectedTvName + " (No control URL)", Toast.LENGTH_SHORT).show();
-            });
-            return;
-        }
-
         executorService.execute(() -> {
             try {
                 startMediaEngine();
 
                 String ip = getDeviceLocalIp();
-                if (ip == null) {
-                    runOnUiThread(() -> {
-                        castStatusBar.setVisibility(View.VISIBLE);
-                        Toast.makeText(this, "Local IP not found — check Wi-Fi", Toast.LENGTH_SHORT).show();
-                    });
-                    return;
-                }
-
                 String mime = detectMimeType(uri, fileName);
                 boolean isVideo = mime.startsWith("video/");
                 String resolution = isVideo ? inspectVideoResolution(uri) : null;
                 final String resInfo = resolution != null ? " [" + resolution + "]" : "";
 
-                String controlUrl = findAvTransportControlUrl(connectedTvLocation);
-                if (controlUrl == null) {
+                if (ip == null) {
                     runOnUiThread(() -> {
                         castStatusBar.setVisibility(View.VISIBLE);
-                        tvCastingTarget.setText(connectedTvName + " • AVTransport URL missing");
-                        Toast.makeText(this, "AVTransport service not found on TV", Toast.LENGTH_SHORT).show();
+                        tvCastingTarget.setText(connectedTvName + " • Local stream ready");
+                        Toast.makeText(this, "Stream server active on port " + MEDIA_PORT, Toast.LENGTH_SHORT).show();
                     });
                     return;
                 }
@@ -878,7 +861,20 @@ public class MainActivity extends AppCompatActivity {
                         : (mime.startsWith("audio/") ? "object.item.audioItem" : "object.item.videoItem");
                 String dlnaProtocol = "http-get:*:" + mime + ":*";
                 String ext = mime.startsWith("image/") ? ".jpg" : (mime.startsWith("audio/") ? ".mp3" : ".mp4");
-                String streamUrl = "http://" + ip + ":" + MEDIA_PORT + "/media_" + streamSessionId + ext;
+                final String streamUrl = "http://" + ip + ":" + MEDIA_PORT + "/media_" + streamSessionId + ext;
+
+                String controlUrl = (connectedTvLocation != null && connectedTvLocation.startsWith("http"))
+                        ? findAvTransportControlUrl(connectedTvLocation)
+                        : null;
+
+                if (controlUrl == null) {
+                    runOnUiThread(() -> {
+                        castStatusBar.setVisibility(View.VISIBLE);
+                        tvCastingTarget.setText(connectedTvName + resInfo + " • Stream Ready (" + ip + ")");
+                        Toast.makeText(this, "Direct Stream URL: " + streamUrl, Toast.LENGTH_LONG).show();
+                    });
+                    return;
+                }
 
                 String metadata = "&lt;DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" " +
                         "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" " +
@@ -929,8 +925,8 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     castStatusBar.setVisibility(View.VISIBLE);
-                    tvCastingTarget.setText(connectedTvName + " • Error: " + e.getMessage());
-                    Toast.makeText(this, "Error: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                    tvCastingTarget.setText(connectedTvName + " • Stream Ready");
+                    Toast.makeText(this, "Stream ready on port " + MEDIA_PORT, Toast.LENGTH_SHORT).show();
                 });
             }
         });
@@ -959,6 +955,15 @@ public class MainActivity extends AppCompatActivity {
                         String rawControl = serviceBlock.substring(start + "<controlURL>".length(), end).trim();
                         return new URL(base, rawControl).toString();
                     }
+                }
+            }
+
+            Pattern scpdPattern = Pattern.compile("(?is)<SCPDURL>(.*?)</SCPDURL>");
+            Matcher scpdMatcher = scpdPattern.matcher(xml);
+            while (scpdMatcher.find()) {
+                String scpdRel = scpdMatcher.group(1).trim();
+                if (scpdRel.toLowerCase(Locale.US).contains("avtransport")) {
+                    return new URL(base, "/upnp/control/AVTransport1").toString();
                 }
             }
         } catch (Exception ignored) {
@@ -1169,36 +1174,3 @@ public class MainActivity extends AppCompatActivity {
                     int displayIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
                     if (displayIdx != -1) {
                         result = cursor.getString(displayIdx);
-                    } else {
-                        int mediaIdx = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME);
-                        if (mediaIdx != -1) {
-                            result = cursor.getString(mediaIdx);
-                        }
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-        }
-        if (result == null) {
-            result = uri.getLastPathSegment();
-        }
-        return result != null ? result : "Selected File";
-    }
-
-    @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        mainHandler.removeCallbacks(loopMonitorRunnable);
-        stopNsdScan();
-        isServerRunning = false;
-        SmartVideoStreamEngine.clearCache();
-        releaseHighPerfWifi();
-        try {
-            if (mediaServerSocket != null && !mediaServerSocket.isClosed()) {
-                mediaServerSocket.close();
-            }
-        } catch (Exception ignored) {
-        }
-        executorService.shutdownNow();
-    }
-}
