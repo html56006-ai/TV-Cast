@@ -69,7 +69,8 @@ import java.util.regex.Pattern;
 public class MainActivity extends AppCompatActivity {
 
     private static final int MEDIA_PORT = 8080;
-    private static final int STREAM_CHUNK_BYTES = 262144;
+    private static final int STREAM_CHUNK_BYTES = 524288;
+    private static final int SOCKET_READ_BUFFER = 65536;
     private static final long LOOP_CHECK_INTERVAL_MS = 8000L;
 
     private LinearLayout castStatusBar;
@@ -468,7 +469,7 @@ public class MainActivity extends AppCompatActivity {
         try (InputStream is = getContentResolver().openInputStream(uri)) {
             if (is == null) return null;
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            byte[] buf = new byte[65536];
+            byte[] buf = new byte[SOCKET_READ_BUFFER];
             int n;
             while ((n = is.read(buf)) != -1) {
                 bos.write(buf, 0, n);
@@ -549,10 +550,11 @@ public class MainActivity extends AppCompatActivity {
 
     private void serveMediaSocket(Socket client) {
         try (Socket socket = client) {
-            socket.setSoTimeout(60000);
+            socket.setSoTimeout(120000);
             socket.setTcpNoDelay(true);
+            socket.setSendBufferSize(STREAM_CHUNK_BYTES);
 
-            try (BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
+            try (BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()), SOCKET_READ_BUFFER);
                  OutputStream rawOut = socket.getOutputStream();
                  BufferedOutputStream out = new BufferedOutputStream(rawOut, STREAM_CHUNK_BYTES)) {
 
@@ -642,14 +644,15 @@ public class MainActivity extends AppCompatActivity {
                     try (InputStream stream = getContentResolver().openInputStream(selectedMediaUri)) {
                         if (stream != null) {
                             long toSkip = startByte;
-                            byte[] discard = new byte[STREAM_CHUNK_BYTES];
+                            byte[] discard = new byte[SOCKET_READ_BUFFER];
                             while (toSkip > 0) {
                                 int n = stream.read(discard, 0, (int) Math.min(discard.length, toSkip));
                                 if (n <= 0) break;
                                 toSkip -= n;
                             }
-                            byte[] buffer = new byte[STREAM_CHUNK_BYTES];
+                            byte[] buffer = new byte[SOCKET_READ_BUFFER];
                             long remaining = bytesToSend > 0 ? bytesToSend : Long.MAX_VALUE;
+                            int chunksBeforeFlush = 0;
                             while (remaining > 0) {
                                 int toRead = (int) Math.min(buffer.length, remaining);
                                 int read = stream.read(buffer, 0, toRead);
@@ -657,6 +660,11 @@ public class MainActivity extends AppCompatActivity {
                                 out.write(buffer, 0, read);
                                 if (bytesToSend > 0) {
                                     remaining -= read;
+                                }
+                                chunksBeforeFlush++;
+                                if (chunksBeforeFlush >= 8) {
+                                    out.flush();
+                                    chunksBeforeFlush = 0;
                                 }
                             }
                             out.flush();
@@ -890,6 +898,7 @@ public class MainActivity extends AppCompatActivity {
     private void castSelectedMediaToTv(Uri uri, String fileName) {
         executorService.execute(() -> {
             try {
+                acquireHighPerfWifi();
                 startMediaEngine();
 
                 String ip = getDeviceLocalIp();
