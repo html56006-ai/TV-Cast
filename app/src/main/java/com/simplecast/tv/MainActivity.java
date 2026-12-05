@@ -371,4 +371,834 @@ public class MainActivity extends AppCompatActivity {
 
             AlertDialog.Builder builder = new AlertDialog.Builder(this);
             LinearLayout container = new LinearLayout(this);
-            container
+            container.setOrientation(LinearLayout.VERTICAL);
+            container.setBackgroundColor(0xFF0B1020);
+            container.setPadding(24, 24, 24, 24);
+
+            ImageView preview = new ImageView(this);
+            preview.setImageBitmap(bitmap);
+            preview.setAdjustViewBounds(true);
+            preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+
+            LinearLayout zoomButtons = new LinearLayout(this);
+            zoomButtons.setOrientation(LinearLayout.HORIZONTAL);
+            zoomButtons.setPadding(0, 20, 0, 0);
+
+            Button btnZoomIn = new Button(this);
+            btnZoomIn.setText("Zoom +");
+            Button btnZoomReset = new Button(this);
+            btnZoomReset.setText("Reset");
+            Button btnSendZoom = new Button(this);
+            btnSendZoom.setText("Cast File");
+
+            final float[] scale = {1.0f};
+            btnZoomIn.setOnClickListener(v -> {
+                scale[0] = Math.min(scale[0] + 0.35f, 3.0f);
+                preview.setScaleX(scale[0]);
+                preview.setScaleY(scale[0]);
+            });
+            btnZoomReset.setOnClickListener(v -> {
+                scale[0] = 1.0f;
+                preview.setScaleX(1.0f);
+                preview.setScaleY(1.0f);
+            });
+            btnSendZoom.setOnClickListener(v -> castSelectedMediaToTv(selectedMediaUri, getFileNameFromUri(selectedMediaUri)));
+
+            zoomButtons.addView(btnZoomIn);
+            zoomButtons.addView(btnZoomReset);
+            zoomButtons.addView(btnSendZoom);
+
+            container.addView(preview, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 600));
+            container.addView(zoomButtons);
+            builder.setView(container);
+            builder.setPositiveButton("Done", null);
+            builder.show();
+        } catch (Exception ignored) {
+            Toast.makeText(this, "Unable to open zoom view", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void startMediaEngine() {
+        if (isServerRunning && mediaServerSocket != null && !mediaServerSocket.isClosed()) return;
+        isServerRunning = true;
+        executorService.execute(() -> {
+            try {
+                if (mediaServerSocket != null && !mediaServerSocket.isClosed()) {
+                    try { mediaServerSocket.close(); } catch (Exception ignored) {}
+                }
+                mediaServerSocket = new ServerSocket(MEDIA_PORT);
+                mediaServerSocket.setReuseAddress(true);
+                while (isServerRunning && !mediaServerSocket.isClosed()) {
+                    Socket client = mediaServerSocket.accept();
+                    executorService.execute(() -> serveMediaSocket(client));
+                }
+            } catch (Exception ignored) {
+                isServerRunning = false;
+            }
+        });
+    }
+
+    private byte[] readAllBytesFromUri(Uri uri) {
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            if (is == null) return null;
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                bos.write(buf, 0, n);
+            }
+            return bos.toByteArray();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private long getMediaLength(Uri uri, boolean isVideo) {
+        long rawLen = -1L;
+        try (AssetFileDescriptor afd = getContentResolver().openAssetFileDescriptor(uri, "r")) {
+            if (afd != null && afd.getLength() > 0) {
+                rawLen = afd.getLength();
+            }
+        } catch (Exception ignored) {
+        }
+        if (rawLen <= 0) {
+            try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.SIZE}, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int idx = cursor.getColumnIndex(OpenableColumns.SIZE);
+                    if (idx != -1 && !cursor.isNull(idx)) {
+                        rawLen = cursor.getLong(idx);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (!isVideo) {
+            byte[] imgBytes = readAllBytesFromUri(uri);
+            if (imgBytes != null && imgBytes.length > 0) {
+                return imgBytes.length;
+            }
+        }
+        return rawLen;
+    }
+
+    private String detectMimeType(Uri uri, String fileName) {
+        if ("image/*".equals(selectedMediaType) || "gallery".equals(selectedMediaType)) {
+            String lowerName = fileName != null ? fileName.toLowerCase(Locale.US) : "";
+            if (lowerName.endsWith(".png")) return "image/png";
+            if (lowerName.endsWith(".webp")) return "image/webp";
+            if (lowerName.endsWith(".mp4") || lowerName.endsWith(".mov") || lowerName.endsWith(".mkv")) {
+                return "video/mp4";
+            }
+            return "image/jpeg";
+        }
+        ContentResolver resolver = getContentResolver();
+        String mime = resolver.getType(uri);
+        if (mime != null && !mime.trim().isEmpty() && !mime.equals("application/octet-stream")) {
+            return mime;
+        }
+        String lowerName = fileName != null ? fileName.toLowerCase(Locale.US) : "";
+        if (lowerName.endsWith(".mp4") || lowerName.endsWith(".m4v")) return "video/mp4";
+        if (lowerName.endsWith(".mkv")) return "video/x-matroska";
+        if (lowerName.endsWith(".avi")) return "video/x-msvideo";
+        if (lowerName.endsWith(".mov")) return "video/quicktime";
+        if (lowerName.endsWith(".3gp")) return "video/3gpp";
+        if (lowerName.endsWith(".webm")) return "video/webm";
+        if (lowerName.endsWith(".ts") || lowerName.endsWith(".m2ts")) return "video/mp2t";
+        if (lowerName.endsWith(".flv")) return "video/x-flv";
+        if (lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg")) return "image/jpeg";
+        if (lowerName.endsWith(".png")) return "image/png";
+        if (lowerName.endsWith(".webp")) return "image/webp";
+        if (lowerName.endsWith(".mp3")) return "audio/mpeg";
+        if (lowerName.endsWith(".m4a") || lowerName.endsWith(".aac")) return "audio/mp4";
+        if ("video/*".equals(selectedMediaType)) return "video/mp4";
+        if ("audio/*".equals(selectedMediaType)) return "audio/mpeg";
+        return "video/mp4";
+    }
+
+    private void serveMediaSocket(Socket client) {
+        try (Socket socket = client) {
+            socket.setSoTimeout(60000);
+            socket.setTcpNoDelay(true);
+
+            try (BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
+                 OutputStream rawOut = socket.getOutputStream();
+                 BufferedOutputStream out = new BufferedOutputStream(rawOut, STREAM_CHUNK_BYTES)) {
+
+                String requestLine = in.readLine();
+                if (requestLine == null) return;
+
+                boolean isHead = requestLine.toUpperCase(Locale.US).startsWith("HEAD ");
+                String rangeHeader = null;
+                String line;
+                while ((line = in.readLine()) != null && !line.isEmpty()) {
+                    if (line.toLowerCase(Locale.US).startsWith("range:")) {
+                        rangeHeader = line.substring("range:".length()).trim();
+                    }
+                }
+
+                if (selectedMediaUri == null) {
+                    String notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    out.write(notFound.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    return;
+                }
+
+                String fileName = getFileNameFromUri(selectedMediaUri);
+                String mimeType = detectMimeType(selectedMediaUri, fileName);
+                boolean isVideo = mimeType.startsWith("video/");
+
+                if (!isVideo) {
+                    byte[] imgBytes = readAllBytesFromUri(selectedMediaUri);
+                    if (imgBytes == null || imgBytes.length == 0) return;
+                    String headers = "HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: " + mimeType + "\r\n" +
+                            "Content-Length: " + imgBytes.length + "\r\n" +
+                            "Connection: close\r\n\r\n";
+                    out.write(headers.getBytes(StandardCharsets.UTF_8));
+                    if (!isHead) {
+                        out.write(imgBytes);
+                    }
+                    out.flush();
+                    return;
+                }
+
+                long totalLength = getMediaLength(selectedMediaUri, true);
+                long startByte = 0;
+                long endByte = totalLength > 0 ? totalLength - 1 : -1;
+                boolean hasRange = false;
+
+                if (rangeHeader != null && totalLength > 0 && rangeHeader.startsWith("bytes=")) {
+                    String spec = rangeHeader.substring("bytes=".length()).split(",")[0].trim();
+                    String[] parts = spec.split("-", 2);
+                    try {
+                        if (!parts[0].isEmpty()) {
+                            startByte = Long.parseLong(parts[0]);
+                        }
+                        if (parts.length > 1 && !parts[1].isEmpty()) {
+                            endByte = Long.parseLong(parts[1]);
+                        }
+                        if (startByte < 0) startByte = 0;
+                        if (endByte >= totalLength || endByte < startByte) endByte = totalLength - 1;
+                        if (startByte <= endByte) {
+                            hasRange = true;
+                        }
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+
+                long bytesToSend = (totalLength > 0 && endByte >= startByte) ? (endByte - startByte + 1) : -1;
+
+                StringBuilder headers = new StringBuilder();
+                if (hasRange && totalLength > 0) {
+                    headers.append("HTTP/1.1 206 Partial Content\r\n");
+                    headers.append("Content-Range: bytes ").append(startByte).append("-").append(endByte).append("/").append(totalLength).append("\r\n");
+                } else {
+                    headers.append("HTTP/1.1 200 OK\r\n");
+                }
+                headers.append("Content-Type: ").append(mimeType).append("\r\n");
+                headers.append("Accept-Ranges: bytes\r\n");
+                headers.append("transferMode.dlna.org: Streaming\r\n");
+                headers.append("contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\n");
+                if (bytesToSend > 0) {
+                    headers.append("Content-Length: ").append(bytesToSend).append("\r\n");
+                }
+                headers.append("Connection: close\r\n\r\n");
+                out.write(headers.toString().getBytes(StandardCharsets.UTF_8));
+                out.flush();
+
+                if (!isHead) {
+                    try (InputStream stream = getContentResolver().openInputStream(selectedMediaUri)) {
+                        if (stream != null) {
+                            long toSkip = startByte;
+                            byte[] discard = new byte[STREAM_CHUNK_BYTES];
+                            while (toSkip > 0) {
+                                int n = stream.read(discard, 0, (int) Math.min(discard.length, toSkip));
+                                if (n <= 0) break;
+                                toSkip -= n;
+                            }
+                            byte[] buffer = new byte[STREAM_CHUNK_BYTES];
+                            long remaining = bytesToSend > 0 ? bytesToSend : Long.MAX_VALUE;
+                            while (remaining > 0) {
+                                int toRead = (int) Math.min(buffer.length, remaining);
+                                int read = stream.read(buffer, 0, toRead);
+                                if (read == -1) break;
+                                out.write(buffer, 0, read);
+                                if (bytesToSend > 0) {
+                                    remaining -= read;
+                                }
+                            }
+                            out.flush();
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String getDeviceLocalIp() {
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            while (interfaces != null && interfaces.hasMoreElements()) {
+                NetworkInterface ni = interfaces.nextElement();
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                Enumeration<InetAddress> addrs = ni.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
+                        String hostAddr = addr.getHostAddress();
+                        if (hostAddr != null && !hostAddr.startsWith("127.")) {
+                            return hostAddr;
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            WifiManager wifiManager = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+            if (wifiManager != null) {
+                WifiInfo info = wifiManager.getConnectionInfo();
+                int ip = info.getIpAddress();
+                if (ip != 0) {
+                    return String.format(Locale.US, "%d.%d.%d.%d",
+                            (ip & 0xff),
+                            (ip >> 8 & 0xff),
+                            (ip >> 16 & 0xff),
+                            (ip >> 24 & 0xff));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private void pickMedia(String mimeType) {
+        Intent docIntent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        docIntent.addCategory(Intent.CATEGORY_OPENABLE);
+        docIntent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false);
+        docIntent.setType(mimeType);
+        try {
+            mediaPickerLauncher.launch(docIntent);
+        } catch (Exception e) {
+            Intent contentIntent = new Intent(Intent.ACTION_GET_CONTENT);
+            contentIntent.addCategory(Intent.CATEGORY_OPENABLE);
+            contentIntent.setType(mimeType);
+            try {
+                mediaPickerLauncher.launch(contentIntent);
+            } catch (Exception ex) {
+                Toast.makeText(this, "Unable to open media picker", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    private void openGalleryDirectly() {
+        Intent pickIntent = new Intent(Intent.ACTION_PICK);
+        pickIntent.setDataAndType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*");
+        try {
+            mediaPickerLauncher.launch(pickIntent);
+        } catch (Exception e) {
+            Intent docIntent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            docIntent.addCategory(Intent.CATEGORY_OPENABLE);
+            docIntent.setType("*/*");
+            docIntent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/*"});
+            try {
+                mediaPickerLauncher.launch(docIntent);
+            } catch (Exception ex) {
+                pickMedia("*/*");
+            }
+        }
+    }
+
+    private void showCastingBar(String fileName) {
+        castStatusBar.setVisibility(View.VISIBLE);
+        tvCastingFile.setText(fileName);
+        if (connectedTvName != null) {
+            tvCastingTarget.setText(connectedTvName + " • Connected");
+        } else {
+            tvCastingTarget.setText("Select TV to cast");
+        }
+    }
+
+    private void openCastToDialog() {
+        AlertDialog.Builder builder = new AlertDialog.Builder(this);
+        View dialogView = LayoutInflater.from(this).inflate(R.layout.dialog_cast_to, null);
+        builder.setView(dialogView);
+
+        AlertDialog dialog = builder.create();
+
+        ProgressBar progressSearching = dialogView.findViewById(R.id.progressSearching);
+        TextView tvAvailableTitle = dialogView.findViewById(R.id.tvAvailableTitle);
+        ListView listTvDevices = dialogView.findViewById(R.id.listTvDevices);
+        ImageButton btnRefreshDevices = dialogView.findViewById(R.id.btnRefreshDevices);
+        Button btnCancelCastDialog = dialogView.findViewById(R.id.btnCancelCastDialog);
+
+        List<String> displayDevices = new ArrayList<>();
+        List<String> deviceLocations = new ArrayList<>();
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, displayDevices) {
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                View row = super.getView(position, convertView, parent);
+                TextView textView = row.findViewById(android.R.id.text1);
+                if (textView != null) {
+                    textView.setTextColor(0xFFF1F5F9);
+                    textView.setTextSize(14f);
+                }
+                return row;
+            }
+        };
+        listTvDevices.setAdapter(adapter);
+
+        Runnable startScan = () -> {
+            displayDevices.clear();
+            deviceLocations.clear();
+            adapter.notifyDataSetChanged();
+            progressSearching.setVisibility(View.VISIBLE);
+            tvAvailableTitle.setText("Searching TV devices (SSDP + mDNS)...");
+
+            discoverSmartDevices(foundLabels -> runOnUiThread(() -> {
+                progressSearching.setVisibility(View.GONE);
+                for (String item : foundLabels) {
+                    String[] parts = item.split("\\|\\|", 2);
+                    displayDevices.add(parts[0]);
+                    deviceLocations.add(parts.length > 1 ? parts[1] : "");
+                }
+                tvAvailableTitle.setText("Available TVs (" + displayDevices.size() + ")");
+                adapter.notifyDataSetChanged();
+            }));
+        };
+
+        btnRefreshDevices.setOnClickListener(v -> startScan.run());
+        btnCancelCastDialog.setOnClickListener(v -> {
+            stopNsdScan();
+            dialog.dismiss();
+        });
+        dialog.setOnDismissListener(d -> stopNsdScan());
+
+        listTvDevices.setOnItemClickListener((parent, view, position, id) -> {
+            stopNsdScan();
+            connectedTvName = displayDevices.get(position);
+            connectedTvLocation = deviceLocations.get(position);
+
+            if (castStatusBar.getVisibility() == View.VISIBLE) {
+                tvCastingTarget.setText(connectedTvName + " • Connected");
+            }
+            Toast.makeText(this, "Connected to " + connectedTvName, Toast.LENGTH_SHORT).show();
+            dialog.dismiss();
+
+            if (selectedMediaUri != null) {
+                userManuallyStopped = false;
+                streamSessionId = System.currentTimeMillis();
+                castSelectedMediaToTv(selectedMediaUri, getFileNameFromUri(selectedMediaUri));
+            }
+        });
+
+        dialog.show();
+        startScan.run();
+    }
+
+    private void stopNsdScan() {
+        try {
+            if (nsdManager != null && activeNsdListener != null) {
+                nsdManager.stopServiceDiscovery(activeNsdListener);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            activeNsdListener = null;
+        }
+    }
+
+    private void sendTransportAction(String actionName) {
+        if (connectedTvLocation == null || !connectedTvLocation.startsWith("http")) return;
+        executorService.execute(() -> {
+            try {
+                String controlUrl = findAvTransportControlUrl(connectedTvLocation);
+                if (controlUrl == null) return;
+                String body = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+                        "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
+                        "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
+                        "<s:Body>" +
+                        "<u:" + actionName + " xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\">" +
+                        "<InstanceID>0</InstanceID>" +
+                        ("Play".equals(actionName) ? "<Speed>1</Speed>" : "") +
+                        "</u:" + actionName + ">" +
+                        "</s:Body>" +
+                        "</s:Envelope>";
+                sendSoapRequest(controlUrl,
+                        "\"urn:schemas-upnp-org:service:AVTransport:1#" + actionName + "\"",
+                        body);
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    private void stopPlaybackOnTv() {
+        sendTransportAction("Stop");
+    }
+
+    private void castSelectedMediaToTv(Uri uri, String fileName) {
+        if (connectedTvLocation == null || !connectedTvLocation.startsWith("http")) {
+            runOnUiThread(() -> {
+                castStatusBar.setVisibility(View.VISIBLE);
+                Toast.makeText(this, "Connected to " + connectedTvName + " (No control URL)", Toast.LENGTH_SHORT).show();
+            });
+            return;
+        }
+
+        executorService.execute(() -> {
+            try {
+                startMediaEngine();
+
+                String ip = getDeviceLocalIp();
+                if (ip == null) {
+                    runOnUiThread(() -> {
+                        castStatusBar.setVisibility(View.VISIBLE);
+                        Toast.makeText(this, "Local IP not found — check Wi-Fi", Toast.LENGTH_SHORT).show();
+                    });
+                    return;
+                }
+
+                String mime = detectMimeType(uri, fileName);
+                boolean isVideo = mime.startsWith("video/");
+                String resolution = isVideo ? inspectVideoResolution(uri) : null;
+                final String resInfo = resolution != null ? " [" + resolution + "]" : "";
+
+                String controlUrl = findAvTransportControlUrl(connectedTvLocation);
+                if (controlUrl == null) {
+                    runOnUiThread(() -> {
+                        castStatusBar.setVisibility(View.VISIBLE);
+                        tvCastingTarget.setText(connectedTvName + " • AVTransport URL missing");
+                        Toast.makeText(this, "AVTransport service not found on TV", Toast.LENGTH_SHORT).show();
+                    });
+                    return;
+                }
+
+                String upnpClass = mime.startsWith("image/") ? "object.item.imageItem"
+                        : (mime.startsWith("audio/") ? "object.item.audioItem" : "object.item.videoItem");
+                String dlnaProtocol = "http-get:*:" + mime + ":*";
+                String ext = mime.startsWith("image/") ? ".jpg" : (mime.startsWith("audio/") ? ".mp3" : ".mp4");
+                String streamUrl = "http://" + ip + ":" + MEDIA_PORT + "/media_" + streamSessionId + ext;
+
+                String metadata = "&lt;DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" " +
+                        "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" " +
+                        "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"&gt;" +
+                        "&lt;item id=\"0\" parentID=\"-1\" restricted=\"1\"&gt;" +
+                        "&lt;dc:title&gt;" + escapeXml(fileName) + "&lt;/dc:title&gt;" +
+                        "&lt;upnp:class&gt;" + upnpClass + "&lt;/upnp:class&gt;" +
+                        "&lt;res protocolInfo=\"" + escapeXml(dlnaProtocol) + "\"&gt;" + escapeXml(streamUrl) + "&lt;/res&gt;" +
+                        "&lt;/item&gt;&lt;/DIDL-Lite&gt;";
+
+                String setUriBody = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+                        "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
+                        "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
+                        "<s:Body>" +
+                        "<u:SetAVTransportURI xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\">" +
+                        "<InstanceID>0</InstanceID>" +
+                        "<CurrentURI>" + escapeXml(streamUrl) + "</CurrentURI>" +
+                        "<CurrentURIMetaData>" + metadata + "</CurrentURIMetaData>" +
+                        "</u:SetAVTransportURI>" +
+                        "</s:Body>" +
+                        "</s:Envelope>";
+
+                int status = sendSoapRequest(controlUrl,
+                        "\"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"",
+                        setUriBody);
+
+                String playBody = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+                        "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
+                        "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
+                        "<s:Body>" +
+                        "<u:Play xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\">" +
+                        "<InstanceID>0</InstanceID>" +
+                        "<Speed>1</Speed>" +
+                        "</u:Play>" +
+                        "</s:Body>" +
+                        "</s:Envelope>";
+                int playStatus = sendSoapRequest(controlUrl,
+                        "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"",
+                        playBody);
+
+                final int codeFinal = status;
+                final int playCodeFinal = playStatus;
+                runOnUiThread(() -> {
+                    castStatusBar.setVisibility(View.VISIBLE);
+                    tvCastingTarget.setText(connectedTvName + resInfo + " • URI:" + codeFinal + " Play:" + playCodeFinal);
+                    Toast.makeText(this, "URI:" + codeFinal + " Play:" + playCodeFinal + " (" + ip + ")", Toast.LENGTH_SHORT).show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    castStatusBar.setVisibility(View.VISIBLE);
+                    tvCastingTarget.setText(connectedTvName + " • Error: " + e.getMessage());
+                    Toast.makeText(this, "Error: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                });
+            }
+        });
+    }
+
+    private String findAvTransportControlUrl(String locationUrl) {
+        try {
+            URL base = new URL(locationUrl);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(base.openStream()));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                sb.append(line);
+            }
+            reader.close();
+
+            String xml = sb.toString();
+            Pattern servicePattern = Pattern.compile("(?is)<service\\b[^>]*>.*?</service>");
+            Matcher matcher = servicePattern.matcher(xml);
+            while (matcher.find()) {
+                String serviceBlock = matcher.group();
+                if (serviceBlock.contains("AVTransport")) {
+                    int start = serviceBlock.indexOf("<controlURL>");
+                    int end = serviceBlock.indexOf("</controlURL>");
+                    if (start != -1 && end != -1 && end > start) {
+                        String rawControl = serviceBlock.substring(start + "<controlURL>".length(), end).trim();
+                        return new URL(base, rawControl).toString();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private int sendSoapRequest(String controlUrl, String soapAction, String body) throws Exception {
+        URL url = new URL(controlUrl);
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setRequestMethod("POST");
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(10000);
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"");
+        conn.setRequestProperty("SOAPACTION", soapAction);
+
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(bytes);
+        }
+        int code = conn.getResponseCode();
+        conn.disconnect();
+        return code;
+    }
+
+    private String sendSoapRequestWithBody(String controlUrl, String soapAction, String body) throws Exception {
+        URL url = new URL(controlUrl);
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setRequestMethod("POST");
+        conn.setConnectTimeout(8000);
+        conn.setReadTimeout(8000);
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"");
+        conn.setRequestProperty("SOAPACTION", soapAction);
+
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(bytes);
+        }
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                sb.append(line);
+            }
+        } catch (Exception ignored) {
+        }
+        conn.disconnect();
+        return sb.toString();
+    }
+
+    private String escapeXml(String s) {
+        return s.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&apos;");
+    }
+
+    private interface ScanCallback {
+        void onScanComplete(List<String> results);
+    }
+
+    private void discoverSmartDevices(ScanCallback callback) {
+        executorService.execute(() -> {
+            Set<String> uniqueEntries = new HashSet<>();
+            WifiManager.MulticastLock multicastLock = null;
+            DatagramSocket socket = null;
+
+            try {
+                WifiManager wifiManager = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+                if (wifiManager != null) {
+                    multicastLock = wifiManager.createMulticastLock("smart_discovery_lock");
+                    multicastLock.setReferenceCounted(true);
+                    multicastLock.acquire();
+                }
+
+                startNsdDiscovery(uniqueEntries);
+
+                String ssdpQuery = "M-SEARCH * HTTP/1.1\r\n" +
+                        "HOST: 239.255.255.250:1900\r\n" +
+                        "MAN: \"ssdp:discover\"\r\n" +
+                        "MX: 2\r\n" +
+                        "ST: upnp:rootdevice\r\n\r\n";
+
+                InetAddress group = InetAddress.getByName("239.255.255.250");
+                socket = new DatagramSocket();
+                socket.setSoTimeout(2500);
+
+                byte[] sendData = ssdpQuery.getBytes();
+                DatagramPacket sendPacket = new DatagramPacket(sendData, sendData.length, group, 1900);
+                socket.send(sendPacket);
+
+                long startTime = System.currentTimeMillis();
+                while (System.currentTimeMillis() - startTime < 2600) {
+                    try {
+                        byte[] buf = new byte[2048];
+                        DatagramPacket receivePacket = new DatagramPacket(buf, buf.length);
+                        socket.receive(receivePacket);
+
+                        String response = new String(receivePacket.getData(), 0, receivePacket.getLength());
+                        String location = extractHeader(response, "LOCATION");
+                        String friendlyName = fetchFriendlyName(location);
+
+                        if (friendlyName == null || friendlyName.trim().isEmpty()) {
+                            friendlyName = receivePacket.getAddress().getHostAddress();
+                        }
+
+                        uniqueEntries.add(friendlyName.trim() + "\nDLNA / UPnP||" + (location != null ? location : ""));
+                    } catch (SocketTimeoutException ignored) {
+                        break;
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (socket != null && !socket.isClosed()) {
+                    socket.close();
+                }
+                if (multicastLock != null && multicastLock.isHeld()) {
+                    multicastLock.release();
+                }
+            }
+
+            callback.onScanComplete(new ArrayList<>(uniqueEntries));
+        });
+    }
+
+    private void startNsdDiscovery(Set<String> uniqueEntries) {
+        try {
+            stopNsdScan();
+            nsdManager = (NsdManager) getApplicationContext().getSystemService(Context.NSD_SERVICE);
+            if (nsdManager == null) return;
+
+            activeNsdListener = new NsdManager.DiscoveryListener() {
+                @Override
+                public void onDiscoveryStarted(String regType) {
+                }
+
+                @Override
+                public void onServiceFound(NsdServiceInfo serviceInfo) {
+                    String name = serviceInfo.getServiceName();
+                    if (name != null && !name.trim().isEmpty()) {
+                        uniqueEntries.add(name.trim() + "\nmDNS / Cast||");
+                    }
+                }
+
+                @Override
+                public void onServiceLost(NsdServiceInfo serviceInfo) {
+                }
+
+                @Override
+                public void onDiscoveryStopped(String serviceType) {
+                }
+
+                @Override
+                public void onStartDiscoveryFailed(String serviceType, int errorCode) {
+                }
+
+                @Override
+                public void onStopDiscoveryFailed(String serviceType, int errorCode) {
+                }
+            };
+
+            nsdManager.discoverServices("_googlecast._tcp.", NsdManager.PROTOCOL_DNS_SD, activeNsdListener);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String extractHeader(String response, String headerName) {
+        String[] lines = response.split("\r\n");
+        for (String line : lines) {
+            if (line.toLowerCase().startsWith(headerName.toLowerCase() + ":")) {
+                return line.substring(headerName.length() + 1).trim();
+            }
+        }
+        return null;
+    }
+
+    private String fetchFriendlyName(String locationUrl) {
+        if (locationUrl == null || !locationUrl.startsWith("http")) return null;
+        try {
+            URL url = new URL(locationUrl);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(url.openStream()));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                sb.append(line);
+            }
+            reader.close();
+
+            String xml = sb.toString();
+            int start = xml.indexOf("<friendlyName>");
+            int end = xml.indexOf("</friendlyName>");
+            if (start != -1 && end != -1 && end > start) {
+                return xml.substring(start + "<friendlyName>".length(), end).trim();
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private String getFileNameFromUri(Uri uri) {
+        String result = null;
+        if ("content".equals(uri.getScheme())) {
+            try (Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int displayIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    if (displayIdx != -1) {
+                        result = cursor.getString(displayIdx);
+                    } else {
+                        int mediaIdx = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME);
+                        if (mediaIdx != -1) {
+                            result = cursor.getString(mediaIdx);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (result == null) {
+            result = uri.getLastPathSegment();
+        }
+        return result != null ? result : "Selected File";
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        mainHandler.removeCallbacks(loopMonitorRunnable);
+        stopNsdScan();
+        isServerRunning = false;
+        SmartVideoStreamEngine.clearCache();
+        releaseHighPerfWifi();
+        try {
+            if (mediaServerSocket != null && !mediaServerSocket.isClosed()) {
+                mediaServerSocket.close();
+            }
+        } catch (Exception ignored) {
+        }
+        executorService.shutdownNow();
+    }
+}
