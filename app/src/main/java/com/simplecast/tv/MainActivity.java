@@ -844,6 +844,20 @@ public class MainActivity extends AppCompatActivity {
         sendTransportAction("Stop");
     }
 
+    private String buildSetUriBody(String streamUrl, String metadata) {
+        return "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+                "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
+                "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
+                "<s:Body>" +
+                "<u:SetAVTransportURI xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\">" +
+                "<InstanceID>0</InstanceID>" +
+                "<CurrentURI>" + escapeXml(streamUrl) + "</CurrentURI>" +
+                "<CurrentURIMetaData>" + metadata + "</CurrentURIMetaData>" +
+                "</u:SetAVTransportURI>" +
+                "</s:Body>" +
+                "</s:Envelope>";
+    }
+
     private void castSelectedMediaToTv(Uri uri, String fileName) {
         executorService.execute(() -> {
             try {
@@ -871,7 +885,7 @@ public class MainActivity extends AppCompatActivity {
                 final String streamUrl = "http://" + ip + ":" + MEDIA_PORT + "/media_" + streamSessionId + ext;
 
                 List<String> candidateUrls = findCandidateControlUrls(connectedTvLocation);
-                String metadata = "&lt;DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" " +
+                String metadataWithDidl = "&lt;DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" " +
                         "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" " +
                         "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"&gt;" +
                         "&lt;item id=\"0\" parentID=\"-1\" restricted=\"1\"&gt;" +
@@ -879,18 +893,6 @@ public class MainActivity extends AppCompatActivity {
                         "&lt;upnp:class&gt;" + upnpClass + "&lt;/upnp:class&gt;" +
                         "&lt;res protocolInfo=\"" + escapeXml(dlnaProtocol) + "\"&gt;" + escapeXml(streamUrl) + "&lt;/res&gt;" +
                         "&lt;/item&gt;&lt;/DIDL-Lite&gt;";
-
-                String setUriBody = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
-                        "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
-                        "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
-                        "<s:Body>" +
-                        "<u:SetAVTransportURI xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\">" +
-                        "<InstanceID>0</InstanceID>" +
-                        "<CurrentURI>" + escapeXml(streamUrl) + "</CurrentURI>" +
-                        "<CurrentURIMetaData>" + metadata + "</CurrentURIMetaData>" +
-                        "</u:SetAVTransportURI>" +
-                        "</s:Body>" +
-                        "</s:Envelope>";
 
                 String playBody = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
                         "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
@@ -909,16 +911,24 @@ public class MainActivity extends AppCompatActivity {
                 for (String controlUrl : candidateUrls) {
                     int uCode = sendSoapRequest(controlUrl,
                             "\"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"",
-                            setUriBody);
+                            buildSetUriBody(streamUrl, metadataWithDidl));
+
+                    if (uCode == 400) {
+                        uCode = sendSoapRequest(controlUrl,
+                                "\"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"",
+                                buildSetUriBody(streamUrl, ""));
+                    }
+
                     int pCode = sendSoapRequest(controlUrl,
                             "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"",
                             playBody);
+
                     if (uCode >= 200 && uCode < 300) {
                         bestUriStatus = uCode;
                         bestPlayStatus = pCode;
                         break;
                     }
-                    if (bestUriStatus == 0) {
+                    if (bestUriStatus == 0 || bestUriStatus == 400) {
                         bestUriStatus = uCode;
                         bestPlayStatus = pCode;
                     }
