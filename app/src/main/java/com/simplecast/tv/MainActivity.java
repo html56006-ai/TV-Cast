@@ -430,7 +430,7 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    private long getMediaLength(Uri uri) {
+    private long getMediaLength(Uri uri, boolean isVideo) {
         long rawLen = -1L;
         try (AssetFileDescriptor afd = getContentResolver().openAssetFileDescriptor(uri, "r")) {
             if (afd != null && afd.getLength() > 0) {
@@ -449,10 +449,19 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception ignored) {
             }
         }
-        return SmartVideoStreamEngine.getPreparedLength(uri, rawLen);
+        return isVideo ? SmartVideoStreamEngine.getPreparedLength(uri, rawLen) : rawLen;
     }
 
     private String detectMimeType(Uri uri, String fileName) {
+        if ("image/*".equals(selectedMediaType) || "gallery".equals(selectedMediaType)) {
+            String lowerName = fileName != null ? fileName.toLowerCase(Locale.US) : "";
+            if (lowerName.endsWith(".png")) return "image/png";
+            if (lowerName.endsWith(".webp")) return "image/webp";
+            if (lowerName.endsWith(".mp4") || lowerName.endsWith(".mov") || lowerName.endsWith(".mkv")) {
+                return "video/mp4";
+            }
+            return "image/jpeg";
+        }
         ContentResolver resolver = getContentResolver();
         String mime = resolver.getType(uri);
         if (mime != null && !mime.trim().isEmpty() && !mime.equals("application/octet-stream")) {
@@ -473,7 +482,6 @@ public class MainActivity extends AppCompatActivity {
         if (lowerName.endsWith(".mp3")) return "audio/mpeg";
         if (lowerName.endsWith(".m4a") || lowerName.endsWith(".aac")) return "audio/mp4";
         if ("video/*".equals(selectedMediaType)) return "video/mp4";
-        if ("image/*".equals(selectedMediaType)) return "image/jpeg";
         if ("audio/*".equals(selectedMediaType)) return "audio/mpeg";
         return "video/mp4";
     }
@@ -514,7 +522,7 @@ public class MainActivity extends AppCompatActivity {
                 if (isVideo) {
                     mimeType = "video/mp4";
                 }
-                long totalLength = getMediaLength(selectedMediaUri);
+                long totalLength = getMediaLength(selectedMediaUri, isVideo);
 
                 long startByte = 0;
                 long endByte = totalLength > 0 ? totalLength - 1 : -1;
@@ -727,6 +735,7 @@ public class MainActivity extends AppCompatActivity {
 
             if (selectedMediaUri != null) {
                 userManuallyStopped = false;
+                streamSessionId = System.currentTimeMillis();
                 castSelectedMediaToTv(selectedMediaUri, getFileNameFromUri(selectedMediaUri));
             }
         });
