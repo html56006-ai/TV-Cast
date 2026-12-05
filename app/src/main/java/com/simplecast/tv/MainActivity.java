@@ -201,6 +201,7 @@ public class MainActivity extends AppCompatActivity {
         });
 
         mainHandler.postDelayed(loopMonitorRunnable, LOOP_CHECK_INTERVAL_MS);
+        addDeveloperFooter();
     }
 
     private void acquireHighPerfWifi() {
@@ -1245,6 +1246,29 @@ public class MainActivity extends AppCompatActivity {
             result = uri.getLastPathSegment();
         }
         return result != null ? result : "Selected File";
+    }
+
+    private void addDeveloperFooter() {
+        try {
+            View rootView = findViewById(android.R.id.content);
+            if (!(rootView instanceof ViewGroup)) return;
+            ViewGroup contentGroup = (ViewGroup) rootView;
+
+            TextView footerView = new TextView(this);
+            footerView.setText("Copyright © DM Developer");
+            footerView.setTextColor(0x99CBD5E1);
+            footerView.setTextSize(11f);
+            footerView.setGravity(android.view.Gravity.CENTER);
+            footerView.setPadding(16, 8, 16, 18);
+
+            android.widget.FrameLayout.LayoutParams params = new android.widget.FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    android.view.Gravity.BOTTOM
+            );
+            contentGroup.addView(footerView, params);
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
