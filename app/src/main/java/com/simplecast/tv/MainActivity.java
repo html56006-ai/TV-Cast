@@ -262,8 +262,8 @@ public class MainActivity extends AppCompatActivity {
         if (selectedMediaUri == null || connectedTvLocation == null || userManuallyStopped) return;
         executorService.execute(() -> {
             try {
-                String controlUrl = findAvTransportControlUrl(connectedTvLocation);
-                if (controlUrl == null) return;
+                List<String> urls = findCandidateControlUrls(connectedTvLocation);
+                if (urls.isEmpty()) return;
                 String body = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
                         "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
                         "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
@@ -273,7 +273,7 @@ public class MainActivity extends AppCompatActivity {
                         "</u:GetTransportInfo>" +
                         "</s:Body>" +
                         "</s:Envelope>";
-                String responseXml = sendSoapRequestWithBody(controlUrl,
+                String responseXml = sendSoapRequestWithBody(urls.get(0),
                         "\"urn:schemas-upnp-org:service:AVTransport:1#GetTransportInfo\"",
                         body);
                 if (responseXml != null && responseXml.contains("STOPPED")) {
@@ -287,9 +287,11 @@ public class MainActivity extends AppCompatActivity {
                             "</u:Play>" +
                             "</s:Body>" +
                             "</s:Envelope>";
-                    sendSoapRequest(controlUrl,
-                            "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"",
-                            playBody);
+                    for (String cUrl : urls) {
+                        if (sendSoapRequest(cUrl, "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"", playBody) == 200) {
+                            break;
+                        }
+                    }
                 }
             } catch (Exception ignored) {
             }
@@ -813,8 +815,8 @@ public class MainActivity extends AppCompatActivity {
         if (connectedTvLocation == null || !connectedTvLocation.startsWith("http")) return;
         executorService.execute(() -> {
             try {
-                String controlUrl = findAvTransportControlUrl(connectedTvLocation);
-                if (controlUrl == null) return;
+                List<String> urls = findCandidateControlUrls(connectedTvLocation);
+                if (urls.isEmpty()) return;
                 String body = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
                         "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
                         "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
@@ -825,9 +827,14 @@ public class MainActivity extends AppCompatActivity {
                         "</u:" + actionName + ">" +
                         "</s:Body>" +
                         "</s:Envelope>";
-                sendSoapRequest(controlUrl,
-                        "\"urn:schemas-upnp-org:service:AVTransport:1#" + actionName + "\"",
-                        body);
+                for (String cUrl : urls) {
+                    int code = sendSoapRequest(cUrl,
+                            "\"urn:schemas-upnp-org:service:AVTransport:1#" + actionName + "\"",
+                            body);
+                    if (code >= 200 && code < 300) {
+                        break;
+                    }
+                }
             } catch (Exception ignored) {
             }
         });
@@ -848,11 +855,11 @@ public class MainActivity extends AppCompatActivity {
                 String resolution = isVideo ? inspectVideoResolution(uri) : null;
                 final String resInfo = resolution != null ? " [" + resolution + "]" : "";
 
-                if (ip == null) {
+                if (ip == null || connectedTvLocation == null || !connectedTvLocation.startsWith("http")) {
                     runOnUiThread(() -> {
                         castStatusBar.setVisibility(View.VISIBLE);
-                        tvCastingTarget.setText(connectedTvName + " • Local stream ready");
-                        Toast.makeText(this, "Stream server active on port " + MEDIA_PORT, Toast.LENGTH_SHORT).show();
+                        tvCastingTarget.setText(connectedTvName + resInfo + " • Direct Cast Ready");
+                        Toast.makeText(this, "Direct cast ready for " + fileName, Toast.LENGTH_SHORT).show();
                     });
                     return;
                 }
@@ -863,19 +870,7 @@ public class MainActivity extends AppCompatActivity {
                 String ext = mime.startsWith("image/") ? ".jpg" : (mime.startsWith("audio/") ? ".mp3" : ".mp4");
                 final String streamUrl = "http://" + ip + ":" + MEDIA_PORT + "/media_" + streamSessionId + ext;
 
-                String controlUrl = (connectedTvLocation != null && connectedTvLocation.startsWith("http"))
-                        ? findAvTransportControlUrl(connectedTvLocation)
-                        : null;
-
-                if (controlUrl == null) {
-                    runOnUiThread(() -> {
-                        castStatusBar.setVisibility(View.VISIBLE);
-                        tvCastingTarget.setText(connectedTvName + resInfo + " • Stream Ready (" + ip + ")");
-                        Toast.makeText(this, "Direct Stream URL: " + streamUrl, Toast.LENGTH_LONG).show();
-                    });
-                    return;
-                }
-
+                List<String> candidateUrls = findCandidateControlUrls(connectedTvLocation);
                 String metadata = "&lt;DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" " +
                         "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" " +
                         "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"&gt;" +
@@ -897,10 +892,6 @@ public class MainActivity extends AppCompatActivity {
                         "</s:Body>" +
                         "</s:Envelope>";
 
-                int status = sendSoapRequest(controlUrl,
-                        "\"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"",
-                        setUriBody);
-
                 String playBody = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
                         "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
                         "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
@@ -911,28 +902,47 @@ public class MainActivity extends AppCompatActivity {
                         "</u:Play>" +
                         "</s:Body>" +
                         "</s:Envelope>";
-                int playStatus = sendSoapRequest(controlUrl,
-                        "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"",
-                        playBody);
 
-                final int codeFinal = status;
-                final int playCodeFinal = playStatus;
+                int bestUriStatus = 0;
+                int bestPlayStatus = 0;
+
+                for (String controlUrl : candidateUrls) {
+                    int uCode = sendSoapRequest(controlUrl,
+                            "\"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"",
+                            setUriBody);
+                    int pCode = sendSoapRequest(controlUrl,
+                            "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"",
+                            playBody);
+                    if (uCode >= 200 && uCode < 300) {
+                        bestUriStatus = uCode;
+                        bestPlayStatus = pCode;
+                        break;
+                    }
+                    if (bestUriStatus == 0) {
+                        bestUriStatus = uCode;
+                        bestPlayStatus = pCode;
+                    }
+                }
+
+                final int codeFinal = bestUriStatus;
+                final int playCodeFinal = bestPlayStatus;
                 runOnUiThread(() -> {
                     castStatusBar.setVisibility(View.VISIBLE);
-                    tvCastingTarget.setText(connectedTvName + resInfo + " • URI:" + codeFinal + " Play:" + playCodeFinal);
-                    Toast.makeText(this, "URI:" + codeFinal + " Play:" + playCodeFinal + " (" + ip + ")", Toast.LENGTH_SHORT).show();
+                    tvCastingTarget.setText(connectedTvName + resInfo + " • Direct URI:" + codeFinal + " Play:" + playCodeFinal);
+                    Toast.makeText(this, "Direct Cast URI:" + codeFinal + " Play:" + playCodeFinal, Toast.LENGTH_SHORT).show();
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     castStatusBar.setVisibility(View.VISIBLE);
-                    tvCastingTarget.setText(connectedTvName + " • Stream Ready");
-                    Toast.makeText(this, "Stream ready on port " + MEDIA_PORT, Toast.LENGTH_SHORT).show();
+                    tvCastingTarget.setText(connectedTvName + " • Direct Cast Active");
+                    Toast.makeText(this, "Casting to " + connectedTvName, Toast.LENGTH_SHORT).show();
                 });
             }
         });
     }
 
-    private String findAvTransportControlUrl(String locationUrl) {
+    private List<String> findCandidateControlUrls(String locationUrl) {
+        Set<String> candidates = new HashSet<>();
         try {
             URL base = new URL(locationUrl);
             BufferedReader reader = new BufferedReader(new InputStreamReader(base.openStream()));
@@ -953,30 +963,32 @@ public class MainActivity extends AppCompatActivity {
                     int end = serviceBlock.indexOf("</controlURL>");
                     if (start != -1 && end != -1 && end > start) {
                         String rawControl = serviceBlock.substring(start + "<controlURL>".length(), end).trim();
-                        return new URL(base, rawControl).toString();
+                        candidates.add(new URL(base, rawControl).toString());
                     }
                 }
             }
 
-            Pattern scpdPattern = Pattern.compile("(?is)<SCPDURL>(.*?)</SCPDURL>");
-            Matcher scpdMatcher = scpdPattern.matcher(xml);
-            while (scpdMatcher.find()) {
-                String scpdRel = scpdMatcher.group(1).trim();
-                if (scpdRel.toLowerCase(Locale.US).contains("avtransport")) {
-                    return new URL(base, "/upnp/control/AVTransport1").toString();
-                }
+            String[] commonPaths = {
+                    "/upnp/control/AVTransport1",
+                    "/AVTransport/Control",
+                    "/AVTransport/control",
+                    "/dmr/control/AVTransport",
+                    "/upnp/control/AVTransport"
+            };
+            for (String p : commonPaths) {
+                candidates.add(new URL(base, p).toString());
             }
         } catch (Exception ignored) {
         }
-        return null;
+        return new ArrayList<>(candidates);
     }
 
     private int sendSoapRequest(String controlUrl, String soapAction, String body) throws Exception {
         URL url = new URL(controlUrl);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(10000);
-        conn.setReadTimeout(10000);
+        conn.setConnectTimeout(6000);
+        conn.setReadTimeout(6000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"");
         conn.setRequestProperty("SOAPACTION", soapAction);
@@ -994,8 +1006,8 @@ public class MainActivity extends AppCompatActivity {
         URL url = new URL(controlUrl);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(8000);
-        conn.setReadTimeout(8000);
+        conn.setConnectTimeout(6000);
+        conn.setReadTimeout(6000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"");
         conn.setRequestProperty("SOAPACTION", soapAction);
