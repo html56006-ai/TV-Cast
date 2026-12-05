@@ -39,6 +39,7 @@ import androidx.appcompat.app.AppCompatActivity;
 
 import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -64,7 +65,7 @@ import java.util.regex.Pattern;
 public class MainActivity extends AppCompatActivity {
 
     private static final int MEDIA_PORT = 8080;
-    private static final int STREAM_CHUNK_BYTES = 524288;
+    private static final int STREAM_CHUNK_BYTES = 262144;
     private static final long LOOP_CHECK_INTERVAL_MS = 8000L;
 
     private LinearLayout castStatusBar;
@@ -202,7 +203,7 @@ public class MainActivity extends AppCompatActivity {
         try {
             WifiManager wifiManager = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
             if (wifiManager != null && highPerfWifiLock == null) {
-                highPerfWifiLock = wifiManager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "universal_cast_lock");
+                highPerfWifiLock = wifiManager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "cast_wifi_lock");
                 highPerfWifiLock.setReferenceCounted(false);
                 if (!highPerfWifiLock.isHeld()) {
                     highPerfWifiLock.acquire();
@@ -430,6 +431,21 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    private byte[] readAllBytesFromUri(Uri uri) {
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            if (is == null) return null;
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                bos.write(buf, 0, n);
+            }
+            return bos.toByteArray();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     private long getMediaLength(Uri uri, boolean isVideo) {
         long rawLen = -1L;
         try (AssetFileDescriptor afd = getContentResolver().openAssetFileDescriptor(uri, "r")) {
@@ -449,7 +465,13 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception ignored) {
             }
         }
-        return isVideo ? SmartVideoStreamEngine.getPreparedLength(uri, rawLen) : rawLen;
+        if (!isVideo) {
+            byte[] imgBytes = readAllBytesFromUri(uri);
+            if (imgBytes != null && imgBytes.length > 0) {
+                return imgBytes.length;
+            }
+        }
+        return rawLen;
     }
 
     private String detectMimeType(Uri uri, String fileName) {
@@ -487,11 +509,9 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void serveMediaSocket(Socket client) {
-        acquireHighPerfWifi();
         try (Socket socket = client) {
-            socket.setSoTimeout(120000);
+            socket.setSoTimeout(60000);
             socket.setTcpNoDelay(true);
-            socket.setSendBufferSize(STREAM_CHUNK_BYTES * 2);
 
             try (BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
                  OutputStream rawOut = socket.getOutputStream();
@@ -519,11 +539,23 @@ public class MainActivity extends AppCompatActivity {
                 String fileName = getFileNameFromUri(selectedMediaUri);
                 String mimeType = detectMimeType(selectedMediaUri, fileName);
                 boolean isVideo = mimeType.startsWith("video/");
-                if (isVideo) {
-                    mimeType = "video/mp4";
-                }
-                long totalLength = getMediaLength(selectedMediaUri, isVideo);
 
+                if (!isVideo) {
+                    byte[] imgBytes = readAllBytesFromUri(selectedMediaUri);
+                    if (imgBytes == null || imgBytes.length == 0) return;
+                    String headers = "HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: " + mimeType + "\r\n" +
+                            "Content-Length: " + imgBytes.length + "\r\n" +
+                            "Connection: close\r\n\r\n";
+                    out.write(headers.getBytes(StandardCharsets.UTF_8));
+                    if (!isHead) {
+                        out.write(imgBytes);
+                    }
+                    out.flush();
+                    return;
+                }
+
+                long totalLength = getMediaLength(selectedMediaUri, true);
                 long startByte = 0;
                 long endByte = totalLength > 0 ? totalLength - 1 : -1;
                 boolean hasRange = false;
@@ -568,31 +600,27 @@ public class MainActivity extends AppCompatActivity {
                 out.flush();
 
                 if (!isHead) {
-                    if (isVideo) {
-                        SmartVideoStreamEngine.streamRangeToOutput(this, selectedMediaUri, startByte, bytesToSend, out);
-                    } else {
-                        try (InputStream stream = getContentResolver().openInputStream(selectedMediaUri)) {
-                            if (stream != null) {
-                                long toSkip = startByte;
-                                byte[] discard = new byte[STREAM_CHUNK_BYTES];
-                                while (toSkip > 0) {
-                                    int n = stream.read(discard, 0, (int) Math.min(discard.length, toSkip));
-                                    if (n <= 0) break;
-                                    toSkip -= n;
-                                }
-                                byte[] buffer = new byte[STREAM_CHUNK_BYTES];
-                                long remaining = bytesToSend > 0 ? bytesToSend : Long.MAX_VALUE;
-                                while (remaining > 0) {
-                                    int toRead = (int) Math.min(buffer.length, remaining);
-                                    int read = stream.read(buffer, 0, toRead);
-                                    if (read == -1) break;
-                                    out.write(buffer, 0, read);
-                                    if (bytesToSend > 0) {
-                                        remaining -= read;
-                                    }
-                                }
-                                out.flush();
+                    try (InputStream stream = getContentResolver().openInputStream(selectedMediaUri)) {
+                        if (stream != null) {
+                            long toSkip = startByte;
+                            byte[] discard = new byte[STREAM_CHUNK_BYTES];
+                            while (toSkip > 0) {
+                                int n = stream.read(discard, 0, (int) Math.min(discard.length, toSkip));
+                                if (n <= 0) break;
+                                toSkip -= n;
                             }
+                            byte[] buffer = new byte[STREAM_CHUNK_BYTES];
+                            long remaining = bytesToSend > 0 ? bytesToSend : Long.MAX_VALUE;
+                            while (remaining > 0) {
+                                int toRead = (int) Math.min(buffer.length, remaining);
+                                int read = stream.read(buffer, 0, toRead);
+                                if (read == -1) break;
+                                out.write(buffer, 0, read);
+                                if (bytesToSend > 0) {
+                                    remaining -= read;
+                                }
+                            }
+                            out.flush();
                         }
                     }
                 }
@@ -794,21 +822,7 @@ public class MainActivity extends AppCompatActivity {
 
         executorService.execute(() -> {
             try {
-                acquireHighPerfWifi();
                 startMediaEngine();
-                String mime = detectMimeType(uri, fileName);
-                boolean isVideo = mime.startsWith("video/");
-
-                if (isVideo) {
-                    runOnUiThread(() -> {
-                        castStatusBar.setVisibility(View.VISIBLE);
-                        tvCastingTarget.setText(connectedTvName + " • Preparing video...");
-                    });
-                    SmartVideoStreamEngine.prepareStreamBlocking(this, uri, msg -> runOnUiThread(() ->
-                            tvCastingTarget.setText(connectedTvName + " • " + msg)
-                    ));
-                    mime = "video/mp4";
-                }
 
                 String ip = getDeviceLocalIp();
                 if (ip == null) {
@@ -819,6 +833,8 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
 
+                String mime = detectMimeType(uri, fileName);
+                boolean isVideo = mime.startsWith("video/");
                 String resolution = isVideo ? inspectVideoResolution(uri) : null;
                 final String resInfo = resolution != null ? " [" + resolution + "]" : "";
 
@@ -833,9 +849,9 @@ public class MainActivity extends AppCompatActivity {
 
                 String upnpClass = mime.startsWith("image/") ? "object.item.imageItem"
                         : (mime.startsWith("audio/") ? "object.item.audioItem" : "object.item.videoItem");
-                String dlnaProtocol = "http-get:*:" + mime + ":DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000";
-                String ext = isVideo ? ".mp4" : (mime.startsWith("image/") ? ".jpg" : ".mp3");
-                String streamUrl = "http://" + ip + ":" + MEDIA_PORT + "/stream_" + streamSessionId + ext;
+                String dlnaProtocol = "http-get:*:" + mime + ":*";
+                String ext = mime.startsWith("image/") ? ".jpg" : (mime.startsWith("audio/") ? ".mp3" : ".mp4");
+                String streamUrl = "http://" + ip + ":" + MEDIA_PORT + "/media_" + streamSessionId + ext;
 
                 String metadata = "&lt;DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" " +
                         "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" " +
@@ -862,43 +878,30 @@ public class MainActivity extends AppCompatActivity {
                         "\"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"",
                         setUriBody);
 
-                if (status == 200) {
-                    String playBody = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
-                            "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
-                            "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
-                            "<s:Body>" +
-                            "<u:Play xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\">" +
-                            "<InstanceID>0</InstanceID>" +
-                            "<Speed>1</Speed>" +
-                            "</u:Play>" +
-                            "</s:Body>" +
-                            "</s:Envelope>";
-                    sendSoapRequest(controlUrl,
-                            "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"",
-                            playBody);
+                String playBody = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+                        "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
+                        "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
+                        "<s:Body>" +
+                        "<u:Play xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\">" +
+                        "<InstanceID>0</InstanceID>" +
+                        "<Speed>1</Speed>" +
+                        "</u:Play>" +
+                        "</s:Body>" +
+                        "</s:Envelope>";
+                sendSoapRequest(controlUrl,
+                        "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"",
+                        playBody);
 
-                    runOnUiThread(() -> {
-                        castStatusBar.setVisibility(View.VISIBLE);
-                        tvCastingTarget.setText(connectedTvName + resInfo + " • Playing");
-                        Toast.makeText(this, "Casting: " + fileName + resInfo, Toast.LENGTH_SHORT).show();
-                    });
-                } else {
-                    CastTransportEngine.tryEnhancedCast(
-                            connectedTvLocation,
-                            streamUrl,
-                            mime,
-                            fileName,
-                            (launched, statusMsg) -> runOnUiThread(() -> {
-                                castStatusBar.setVisibility(View.VISIBLE);
-                                tvCastingTarget.setText(connectedTvName + resInfo + " • " + statusMsg);
-                                Toast.makeText(this, statusMsg + " — " + fileName, Toast.LENGTH_SHORT).show();
-                            })
-                    );
-                }
+                final int codeFinal = status;
+                runOnUiThread(() -> {
+                    castStatusBar.setVisibility(View.VISIBLE);
+                    tvCastingTarget.setText(connectedTvName + resInfo + " • Sent (" + codeFinal + ")");
+                    Toast.makeText(this, "Sent to TV: " + fileName + resInfo, Toast.LENGTH_SHORT).show();
+                });
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     castStatusBar.setVisibility(View.VISIBLE);
-                    Toast.makeText(this, "Cast ready — tap bar for controls", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Error sending: " + e.getMessage(), Toast.LENGTH_SHORT).show();
                 });
             }
         });
