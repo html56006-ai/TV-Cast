@@ -39,13 +39,6 @@ public class SmartVideoStreamEngine {
         Context appContext = context.getApplicationContext();
 
         try {
-            File transcoded = UniversalMediaTranscoder.prepareUniversalVideo(appContext, uri, listener);
-            if (transcoded != null && transcoded.exists() && transcoded.length() > 32768) {
-                readyStreamFile = transcoded;
-                fileFullyReady = true;
-                return;
-            }
-
             File rawMirror = new File(appContext.getCacheDir(), "fast_direct_stream.mp4");
             if (rawMirror.exists()) {
                 //noinspection ResultOfMethodCallIgnored
@@ -70,6 +63,18 @@ public class SmartVideoStreamEngine {
                 fileFullyReady = true;
                 if (listener != null) listener.onStatus("Direct Stream Ready");
             }
+
+            ENGINE_POOL.execute(() -> {
+                try {
+                    File transcoded = UniversalMediaTranscoder.prepareUniversalVideo(appContext, uri, listener);
+                    if (transcoded != null && transcoded.exists() && transcoded.length() > 32768
+                            && uri.equals(activeSourceUri)) {
+                        readyStreamFile = transcoded;
+                        fileFullyReady = true;
+                    }
+                } catch (Exception ignored) {
+                }
+            });
         } catch (Exception ignored) {
         }
     }
@@ -97,10 +102,10 @@ public class SmartVideoStreamEngine {
             long bytesToSend,
             OutputStream out
     ) throws Exception {
-        long deadline = System.currentTimeMillis() + 15000L;
+        long deadline = System.currentTimeMillis() + 10000L;
         while (uri != null && uri.equals(activeSourceUri) && (!fileFullyReady || readyStreamFile == null)
                 && System.currentTimeMillis() < deadline) {
-            Thread.sleep(100L);
+            Thread.sleep(80L);
         }
 
         File target = readyStreamFile;
