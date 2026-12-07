@@ -23,7 +23,7 @@
             android:contentDescription="Cast to TV"
             android:padding="10dp"
             android:scaleType="fitCenter"
-            android:src="@android:drawable/ic_media_route_off_holo_dark" />
+            android:src="@android:drawable/ic_menu_send" />
 
         <LinearLayout
             android:layout_width="0dp"
@@ -305,7 +305,7 @@
                 <ImageView
                     android:layout_width="36dp"
                     android:layout_height="36dp"
-                    android:src="@android:drawable/ic_media_route_off_holo_dark"
+                    android:src="@android:drawable/ic_menu_compass"
                     android:tint="#38BDF8" />
 
                 <LinearLayout
