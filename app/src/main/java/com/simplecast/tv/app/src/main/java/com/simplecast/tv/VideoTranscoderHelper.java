@@ -13,7 +13,14 @@ import java.nio.ByteBuffer;
 
 public class VideoTranscoderHelper {
 
+    public static final String PROFILE_LITE_MP4 = "lite";
+    public static final String PROFILE_COMPAT_480 = "compat480";
+
     public static File transcodeToLiteMp4(Context context, Uri sourceUri) {
+        return transcodeWithProfile(context, sourceUri, PROFILE_LITE_MP4);
+    }
+
+    public static File transcodeWithProfile(Context context, Uri sourceUri, String profile) {
         MediaExtractor extractor = new MediaExtractor();
         MediaCodec decoder = null;
         MediaCodec encoder = null;
@@ -44,26 +51,29 @@ public class VideoTranscoderHelper {
             int srcWidth = inputFormat.getInteger(MediaFormat.KEY_WIDTH);
             int srcHeight = inputFormat.getInteger(MediaFormat.KEY_HEIGHT);
 
+            boolean isCompat480 = PROFILE_COMPAT_480.equals(profile);
+            int maxAllowedDim = isCompat480 ? 480 : 720;
+
             int maxDim = Math.max(srcWidth, srcHeight);
-            float scale = maxDim > 720 ? (720f / maxDim) : 1.0f;
+            float scale = maxDim > maxAllowedDim ? ((float) maxAllowedDim / maxDim) : 1.0f;
 
             int targetWidth = Math.round(srcWidth * scale);
             int targetHeight = Math.round(srcHeight * scale);
             if (targetWidth % 2 != 0) targetWidth--;
             if (targetHeight % 2 != 0) targetHeight--;
-            if (targetWidth < 2) targetWidth = 640;
-            if (targetHeight < 2) targetHeight = 360;
+            if (targetWidth < 2) targetWidth = isCompat480 ? 480 : 640;
+            if (targetHeight < 2) targetHeight = isCompat480 ? 360 : 360;
 
-            int pixelCount = targetWidth * targetHeight;
-            int targetBitrate = pixelCount > 500000 ? 1800000 : 1200000;
+            int targetBitrate = isCompat480 ? 900000 : 1600000;
+            int targetFps = isCompat480 ? 24 : 25;
 
             MediaFormat outputFormat = MediaFormat.createVideoFormat(
                     MediaFormat.MIMETYPE_VIDEO_AVC, targetWidth, targetHeight);
             outputFormat.setInteger(
                     MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar);
             outputFormat.setInteger(MediaFormat.KEY_BIT_RATE, targetBitrate);
-            outputFormat.setInteger(MediaFormat.KEY_FRAME_RATE, 24);
+            outputFormat.setInteger(MediaFormat.KEY_FRAME_RATE, targetFps);
             outputFormat.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
 
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
@@ -79,7 +89,7 @@ public class VideoTranscoderHelper {
                 //noinspection ResultOfMethodCallIgnored
                 cacheDir.mkdirs();
             }
-            outFile = new File(cacheDir, "lite_" + System.currentTimeMillis() + ".mp4");
+            outFile = new File(cacheDir, profile + "_" + System.currentTimeMillis() + ".mp4");
             muxer = new MediaMuxer(outFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
 
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
@@ -124,13 +134,14 @@ public class VideoTranscoderHelper {
                                 ByteBuffer encBuf = encoder.getInputBuffer(encIn);
                                 if (encBuf != null) {
                                     encBuf.clear();
-                                    boolean copiedColor = copyAlignedFrame(
+                                    boolean copiedColor = copyColorSafeFrame(
                                             decodedFrame, info, decOutFormat, encBuf, targetWidth, targetHeight);
                                     if (!copiedColor) {
-                                        int copySize = Math.min(encBuf.remaining(), decodedFrame.remaining());
-                                        ByteBuffer dup = decodedFrame.duplicate();
-                                        dup.limit(dup.position() + copySize);
-                                        encBuf.put(dup);
+                                        if (outFile.exists()) {
+                                            //noinspection ResultOfMethodCallIgnored
+                                            outFile.delete();
+                                        }
+                                        return null;
                                     }
                                     encoder.queueInputBuffer(encIn, 0, encBuf.position(), info.presentationTimeUs, 0);
                                 }
@@ -179,7 +190,7 @@ public class VideoTranscoderHelper {
         }
     }
 
-    private static boolean copyAlignedFrame(
+    private static boolean copyColorSafeFrame(
             ByteBuffer srcBuf,
             MediaCodec.BufferInfo info,
             MediaFormat format,
@@ -191,15 +202,12 @@ public class VideoTranscoderHelper {
             int height = format.containsKey(MediaFormat.KEY_HEIGHT) ? format.getInteger(MediaFormat.KEY_HEIGHT) : dstH;
             int stride = format.containsKey(MediaFormat.KEY_STRIDE) ? format.getInteger(MediaFormat.KEY_STRIDE) : width;
             int sliceHeight = format.containsKey(MediaFormat.KEY_SLICE_HEIGHT) ? format.getInteger(MediaFormat.KEY_SLICE_HEIGHT) : height;
+            int colorFormat = format.containsKey(MediaFormat.KEY_COLOR_FORMAT)
+                    ? format.getInteger(MediaFormat.KEY_COLOR_FORMAT)
+                    : MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar;
 
             if (stride <= 0) stride = width;
             if (sliceHeight <= 0) sliceHeight = height;
-
-            int ySize = stride * sliceHeight;
-            int uvSize = (stride * sliceHeight) / 2;
-            if (info.offset + ySize + uvSize > srcBuf.limit()) {
-                return false;
-            }
 
             int outW = Math.min(width, dstW);
             int outH = Math.min(height, dstH);
@@ -207,29 +215,54 @@ public class VideoTranscoderHelper {
             if (outH % 2 != 0) outH--;
             if (outW <= 0 || outH <= 0) return false;
 
-            int required = (outW * outH * 3) / 2;
-            if (dstBuf.capacity() < required) return false;
+            int yPlaneSize = outW * outH;
+            int uvPlaneSize = yPlaneSize / 2;
+            if (dstBuf.capacity() < yPlaneSize + uvPlaneSize) return false;
 
-            byte[] yPlane = new byte[outW * outH];
+            byte[] yOut = new byte[yPlaneSize];
             for (int row = 0; row < outH; row++) {
                 int srcPos = info.offset + (row * stride);
+                if (srcPos + outW > srcBuf.limit()) return false;
                 srcBuf.position(srcPos);
-                srcBuf.get(yPlane, row * outW, outW);
+                srcBuf.get(yOut, row * outW, outW);
             }
 
-            byte[] uvPlane = new byte[(outW * outH) / 2];
-            int chromaStart = info.offset + ySize;
+            byte[] uvOut = new byte[uvPlaneSize];
+            int chromaBase = info.offset + (stride * sliceHeight);
             int chromaRows = outH / 2;
-            for (int r = 0; r < chromaRows; r++) {
-                int srcPos = chromaStart + (r * stride);
-                if (srcPos + outW <= srcBuf.limit()) {
+            int halfW = outW / 2;
+
+            boolean isPlanar420 = colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar;
+            if (isPlanar420) {
+                int uStart = chromaBase;
+                int vStart = chromaBase + ((stride / 2) * (sliceHeight / 2));
+                for (int r = 0; r < chromaRows; r++) {
+                    int uRowPos = uStart + (r * (stride / 2));
+                    int vRowPos = vStart + (r * (stride / 2));
+                    if (uRowPos + halfW > srcBuf.limit() || vRowPos + halfW > srcBuf.limit()) return false;
+                    byte[] uRow = new byte[halfW];
+                    byte[] vRow = new byte[halfW];
+                    srcBuf.position(uRowPos);
+                    srcBuf.get(uRow);
+                    srcBuf.position(vRowPos);
+                    srcBuf.get(vRow);
+                    int dstRowOffset = r * outW;
+                    for (int c = 0; c < halfW; c++) {
+                        uvOut[dstRowOffset + (c * 2)] = uRow[c];
+                        uvOut[dstRowOffset + (c * 2) + 1] = vRow[c];
+                    }
+                }
+            } else {
+                for (int r = 0; r < chromaRows; r++) {
+                    int srcPos = chromaBase + (r * stride);
+                    if (srcPos + outW > srcBuf.limit()) return false;
                     srcBuf.position(srcPos);
-                    srcBuf.get(uvPlane, r * outW, outW);
+                    srcBuf.get(uvOut, r * outW, outW);
                 }
             }
 
-            dstBuf.put(yPlane);
-            dstBuf.put(uvPlane);
+            dstBuf.put(yOut);
+            dstBuf.put(uvOut);
             return true;
         } catch (Exception ignored) {
             return false;
