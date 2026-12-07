@@ -15,6 +15,7 @@ public class VideoTranscoderHelper {
 
     public static final String PROFILE_LITE_MP4 = "lite";
     public static final String PROFILE_COMPAT_480 = "compat480";
+    public static final String PROFILE_AVI_COMPAT = "avi_compat";
 
     public static File transcodeToLiteMp4(Context context, Uri sourceUri) {
         return transcodeWithProfile(context, sourceUri, PROFILE_LITE_MP4);
@@ -22,6 +23,7 @@ public class VideoTranscoderHelper {
 
     public static File transcodeWithProfile(Context context, Uri sourceUri, String profile) {
         MediaExtractor extractor = new MediaExtractor();
+        MediaExtractor audioExtractor = new MediaExtractor();
         MediaCodec decoder = null;
         MediaCodec encoder = null;
         MediaMuxer muxer = null;
@@ -30,15 +32,20 @@ public class VideoTranscoderHelper {
         try {
             extractor.setDataSource(context, sourceUri, null);
             int videoTrackIndex = -1;
+            int audioTrackIndex = -1;
             MediaFormat inputFormat = null;
+            MediaFormat audioFormat = null;
 
             for (int i = 0; i < extractor.getTrackCount(); i++) {
                 MediaFormat format = extractor.getTrackFormat(i);
                 String mime = format.getString(MediaFormat.KEY_MIME);
-                if (mime != null && mime.startsWith("video/")) {
+                if (mime == null) continue;
+                if (videoTrackIndex < 0 && mime.startsWith("video/")) {
                     videoTrackIndex = i;
                     inputFormat = format;
-                    break;
+                } else if (audioTrackIndex < 0 && mime.startsWith("audio/")) {
+                    audioTrackIndex = i;
+                    audioFormat = format;
                 }
             }
 
@@ -50,10 +57,13 @@ public class VideoTranscoderHelper {
             String inputMime = inputFormat.getString(MediaFormat.KEY_MIME);
             int srcWidth = inputFormat.getInteger(MediaFormat.KEY_WIDTH);
             int srcHeight = inputFormat.getInteger(MediaFormat.KEY_HEIGHT);
+            int rotation = inputFormat.containsKey(MediaFormat.KEY_ROTATION)
+                    ? inputFormat.getInteger(MediaFormat.KEY_ROTATION) : 0;
 
-            boolean isCompat480 = PROFILE_COMPAT_480.equals(profile);
-            int maxAllowedDim = isCompat480 ? 480 : 720;
+            boolean isCompat = PROFILE_COMPAT_480.equals(profile) || PROFILE_AVI_COMPAT.equals(profile);
+            boolean isAviProfile = PROFILE_AVI_COMPAT.equals(profile);
 
+            int maxAllowedDim = isAviProfile ? 480 : (isCompat ? 540 : 720);
             int maxDim = Math.max(srcWidth, srcHeight);
             float scale = maxDim > maxAllowedDim ? ((float) maxAllowedDim / maxDim) : 1.0f;
 
@@ -61,11 +71,11 @@ public class VideoTranscoderHelper {
             int targetHeight = Math.round(srcHeight * scale);
             if (targetWidth % 2 != 0) targetWidth--;
             if (targetHeight % 2 != 0) targetHeight--;
-            if (targetWidth < 2) targetWidth = isCompat480 ? 480 : 640;
-            if (targetHeight < 2) targetHeight = isCompat480 ? 360 : 360;
+            if (targetWidth < 2) targetWidth = 480;
+            if (targetHeight < 2) targetHeight = 360;
 
-            int targetBitrate = isCompat480 ? 900000 : 1600000;
-            int targetFps = isCompat480 ? 24 : 25;
+            int targetBitrate = isAviProfile ? 850000 : (isCompat ? 1100000 : 1600000);
+            int targetFps = isAviProfile ? 20 : 24;
 
             MediaFormat outputFormat = MediaFormat.createVideoFormat(
                     MediaFormat.MIMETYPE_VIDEO_AVC, targetWidth, targetHeight);
@@ -91,9 +101,20 @@ public class VideoTranscoderHelper {
             }
             outFile = new File(cacheDir, profile + "_" + System.currentTimeMillis() + ".mp4");
             muxer = new MediaMuxer(outFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            if (rotation == 0 || rotation == 90 || rotation == 180 || rotation == 270) {
+                muxer.setOrientationHint(rotation);
+            }
+
+            boolean hasAudio = false;
+            int muxerAudioTrack = -1;
+            if (audioTrackIndex >= 0 && audioFormat != null) {
+                audioExtractor.setDataSource(context, sourceUri, null);
+                audioExtractor.selectTrack(audioTrackIndex);
+                hasAudio = true;
+            }
 
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            int muxerTrackIndex = -1;
+            int muxerVideoTrack = -1;
             boolean muxerStarted = false;
             boolean inputDone = false;
             boolean decoderDone = false;
@@ -154,21 +175,40 @@ public class VideoTranscoderHelper {
                 int encOutIndex = encoder.dequeueOutputBuffer(info, 10000);
                 if (encOutIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     if (!muxerStarted) {
-                        muxerTrackIndex = muxer.addTrack(encoder.getOutputFormat());
+                        muxerVideoTrack = muxer.addTrack(encoder.getOutputFormat());
+                        if (hasAudio && audioFormat != null) {
+                            muxerAudioTrack = muxer.addTrack(audioFormat);
+                        }
                         muxer.start();
                         muxerStarted = true;
                     }
                 } else if (encOutIndex >= 0) {
                     ByteBuffer encodedData = encoder.getOutputBuffer(encOutIndex);
-                    if (encodedData != null && info.size > 0 && muxerStarted && muxerTrackIndex >= 0) {
+                    if (encodedData != null && info.size > 0 && muxerStarted && muxerVideoTrack >= 0) {
                         encodedData.position(info.offset);
                         encodedData.limit(info.offset + info.size);
-                        muxer.writeSampleData(muxerTrackIndex, encodedData, info);
+                        muxer.writeSampleData(muxerVideoTrack, encodedData, info);
                     }
                     encoder.releaseOutputBuffer(encOutIndex, false);
                     if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                         encoderDone = true;
                     }
+                }
+            }
+
+            if (muxerStarted && hasAudio && muxerAudioTrack >= 0) {
+                ByteBuffer audioBuf = ByteBuffer.allocate(262144);
+                MediaCodec.BufferInfo audioInfo = new MediaCodec.BufferInfo();
+                while (true) {
+                    audioBuf.clear();
+                    int sampleSize = audioExtractor.readSampleData(audioBuf, 0);
+                    if (sampleSize < 0) break;
+                    audioInfo.offset = 0;
+                    audioInfo.size = sampleSize;
+                    audioInfo.presentationTimeUs = audioExtractor.getSampleTime();
+                    audioInfo.flags = audioExtractor.getSampleFlags();
+                    muxer.writeSampleData(muxerAudioTrack, audioBuf, audioInfo);
+                    audioExtractor.advance();
                 }
             }
 
@@ -184,6 +224,7 @@ public class VideoTranscoderHelper {
             return null;
         } finally {
             try { extractor.release(); } catch (Exception ignored) {}
+            try { audioExtractor.release(); } catch (Exception ignored) {}
             try { if (decoder != null) { decoder.stop(); decoder.release(); } } catch (Exception ignored) {}
             try { if (encoder != null) { encoder.stop(); encoder.release(); } } catch (Exception ignored) {}
             try { if (muxer != null) { muxer.release(); } } catch (Exception ignored) {}
