@@ -1281,4 +1281,91 @@ public class MainActivity extends AppCompatActivity {
 
     private String fetchFriendlyName(String locationUrl) {
         if (locationUrl == null || !locationUrl.startsWith("http")) return null;
-        try
+        try {
+            URL url = new URL(locationUrl);
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(1400);
+            conn.setReadTimeout(1400);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                sb.append(line);
+            }
+            reader.close();
+            conn.disconnect();
+
+            String xml = sb.toString();
+            int start = xml.indexOf("<friendlyName>");
+            int end = xml.indexOf("</friendlyName>");
+            if (start != -1 && end != -1 && end > start) {
+                return xml.substring(start + "<friendlyName>".length(), end).trim();
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private String getFileNameFromUri(Uri uri) {
+        String result = null;
+        if ("content".equals(uri.getScheme())) {
+            try (Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int displayIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    if (displayIdx != -1) {
+                        result = cursor.getString(displayIdx);
+                    } else {
+                        int mediaIdx = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME);
+                        if (mediaIdx != -1) {
+                            result = cursor.getString(mediaIdx);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (result == null) {
+            result = uri.getLastPathSegment();
+        }
+        return result != null ? result : "Selected File";
+    }
+
+    private void addDeveloperFooter() {
+        try {
+            View rootView = findViewById(android.R.id.content);
+            if (!(rootView instanceof ViewGroup)) return;
+            ViewGroup contentGroup = (ViewGroup) rootView;
+
+            TextView footerView = new TextView(this);
+            footerView.setText("Copyright © DM Developer");
+            footerView.setTextColor(0x99CBD5E1);
+            footerView.setTextSize(11f);
+            footerView.setGravity(android.view.Gravity.CENTER);
+            footerView.setPadding(16, 8, 16, 18);
+
+            android.widget.FrameLayout.LayoutParams params = new android.widget.FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    android.view.Gravity.BOTTOM
+            );
+            contentGroup.addView(footerView, params);
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        mainHandler.removeCallbacks(loopMonitorRunnable);
+        stopNsdScan();
+        isServerRunning = false;
+        releaseHighPerfWifi();
+        try {
+            if (mediaServerSocket != null && !mediaServerSocket.isClosed()) {
+                mediaServerSocket.close();
+            }
+        } catch (Exception ignored) {
+        }
+        executorService.shutdownNow();
+    }
+}
