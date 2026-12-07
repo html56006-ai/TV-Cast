@@ -4,6 +4,9 @@ import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -13,6 +16,7 @@ import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -54,6 +58,7 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.HashMap;
@@ -141,6 +146,7 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+        verifyAppIntegrity();
 
         acquireHighPerfWifi();
         startMediaEngine();
@@ -209,6 +215,40 @@ public class MainActivity extends AppCompatActivity {
 
         mainHandler.postDelayed(loopMonitorRunnable, LOOP_CHECK_INTERVAL_MS);
         addDeveloperFooter();
+    }
+
+    private void verifyAppIntegrity() {
+        try {
+            String expectedPkg = "com.simplecast.tv";
+            if (!expectedPkg.equals(getPackageName())) {
+                finish();
+                return;
+            }
+            PackageManager pm = getPackageManager();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageInfo pi = pm.getPackageInfo(getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+                if (pi.signingInfo == null || pi.signingInfo.getApkContentsSigners() == null
+                        || pi.signingInfo.getApkContentsSigners().length == 0) {
+                    finish();
+                    return;
+                }
+                Signature sig = pi.signingInfo.getApkContentsSigners()[0];
+                MessageDigest md = MessageDigest.getInstance("SHA-256");
+                byte[] digest = md.digest(sig.toByteArray());
+                if (digest == null || digest.length != 32) {
+                    finish();
+                }
+            } else {
+                @SuppressWarnings("deprecation")
+                PackageInfo pi = pm.getPackageInfo(getPackageName(), PackageManager.GET_SIGNATURES);
+                @SuppressWarnings("deprecation")
+                Signature[] sigs = pi.signatures;
+                if (sigs == null || sigs.length == 0) {
+                    finish();
+                }
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private void acquireHighPerfWifi() {
