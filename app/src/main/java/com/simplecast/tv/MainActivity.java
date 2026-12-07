@@ -68,10 +68,11 @@ import java.util.regex.Pattern;
 
 public class MainActivity extends AppCompatActivity {
 
-    private static final int MEDIA_PORT = 8080;
     private static final int STREAM_CHUNK_BYTES = 524288;
     private static final int SOCKET_READ_BUFFER = 65536;
     private static final long LOOP_CHECK_INTERVAL_MS = 8000L;
+
+    private volatile int activeMediaPort = 8080;
 
     private LinearLayout castStatusBar;
     private ImageView imgCastingThumb;
@@ -369,6 +370,7 @@ public class MainActivity extends AppCompatActivity {
             if (position == 0) {
                 if (selectedMediaUri != null) {
                     userManuallyStopped = false;
+                    streamSessionId = System.currentTimeMillis();
                     castSelectedMediaToTv(selectedMediaUri, getFileNameFromUri(selectedMediaUri));
                 }
                 dialog.dismiss();
@@ -475,12 +477,23 @@ public class MainActivity extends AppCompatActivity {
         if (isServerRunning && mediaServerSocket != null && !mediaServerSocket.isClosed()) return;
         isServerRunning = true;
         executorService.execute(() -> {
-            try {
-                if (mediaServerSocket != null && !mediaServerSocket.isClosed()) {
-                    try { mediaServerSocket.close(); } catch (Exception ignored) {}
+            ServerSocket boundSocket = null;
+            for (int port = 8080; port <= 8090; port++) {
+                try {
+                    ServerSocket candidate = new ServerSocket(port);
+                    candidate.setReuseAddress(true);
+                    boundSocket = candidate;
+                    activeMediaPort = port;
+                    break;
+                } catch (Exception ignored) {
                 }
-                mediaServerSocket = new ServerSocket(MEDIA_PORT);
-                mediaServerSocket.setReuseAddress(true);
+            }
+            if (boundSocket == null) {
+                isServerRunning = false;
+                return;
+            }
+            mediaServerSocket = boundSocket;
+            try {
                 while (isServerRunning && !mediaServerSocket.isClosed()) {
                     Socket client = mediaServerSocket.accept();
                     executorService.execute(() -> serveMediaSocket(client));
@@ -541,21 +554,20 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private String detectMimeType(Uri uri, String fileName) {
-        if ("image/*".equals(selectedMediaType) || "gallery".equals(selectedMediaType)) {
-            String lowerName = fileName != null ? fileName.toLowerCase(Locale.US) : "";
-            if (lowerName.endsWith(".png")) return "image/png";
-            if (lowerName.endsWith(".webp")) return "image/webp";
-            if (lowerName.endsWith(".mp4") || lowerName.endsWith(".mov") || lowerName.endsWith(".mkv")) {
-                return "video/mp4";
-            }
-            return "image/jpeg";
-        }
         ContentResolver resolver = getContentResolver();
-        String mime = resolver.getType(uri);
+        String mime = null;
+        try {
+            mime = resolver.getType(uri);
+        } catch (Exception ignored) {
+        }
         if (mime != null && !mime.trim().isEmpty() && !mime.equals("application/octet-stream")) {
             return mime;
         }
         String lowerName = fileName != null ? fileName.toLowerCase(Locale.US) : "";
+        if (lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg")) return "image/jpeg";
+        if (lowerName.endsWith(".png")) return "image/png";
+        if (lowerName.endsWith(".webp")) return "image/webp";
+        if (lowerName.endsWith(".gif")) return "image/gif";
         if (lowerName.endsWith(".mp4") || lowerName.endsWith(".m4v")) return "video/mp4";
         if (lowerName.endsWith(".mkv")) return "video/x-matroska";
         if (lowerName.endsWith(".avi")) return "video/x-msvideo";
@@ -564,12 +576,9 @@ public class MainActivity extends AppCompatActivity {
         if (lowerName.endsWith(".webm")) return "video/webm";
         if (lowerName.endsWith(".ts") || lowerName.endsWith(".m2ts")) return "video/mp2t";
         if (lowerName.endsWith(".flv")) return "video/x-flv";
-        if (lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg")) return "image/jpeg";
-        if (lowerName.endsWith(".png")) return "image/png";
-        if (lowerName.endsWith(".webp")) return "image/webp";
         if (lowerName.endsWith(".mp3")) return "audio/mpeg";
         if (lowerName.endsWith(".m4a") || lowerName.endsWith(".aac")) return "audio/mp4";
-        if ("video/*".equals(selectedMediaType)) return "video/mp4";
+        if ("image/*".equals(selectedMediaType) || "gallery".equals(selectedMediaType)) return "image/jpeg";
         if ("audio/*".equals(selectedMediaType)) return "audio/mpeg";
         return "video/mp4";
     }
@@ -605,14 +614,17 @@ public class MainActivity extends AppCompatActivity {
 
                 String fileName = getFileNameFromUri(selectedMediaUri);
                 String mimeType = detectMimeType(selectedMediaUri, fileName);
-                boolean isVideo = mimeType.startsWith("video/");
+                boolean isImage = mimeType.startsWith("image/");
 
-                if (!isVideo) {
+                if (isImage) {
                     byte[] imgBytes = readAllBytesFromUri(selectedMediaUri);
                     if (imgBytes == null || imgBytes.length == 0) return;
                     String headers = "HTTP/1.1 200 OK\r\n" +
                             "Content-Type: " + mimeType + "\r\n" +
                             "Content-Length: " + imgBytes.length + "\r\n" +
+                            "Accept-Ranges: none\r\n" +
+                            "transferMode.dlna.org: Interactive\r\n" +
+                            "contentFeatures.dlna.org: DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=00D00000000000000000000000000000\r\n" +
                             "Connection: close\r\n\r\n";
                     out.write(headers.getBytes(StandardCharsets.UTF_8));
                     if (!isHead) {
@@ -759,20 +771,14 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void openGalleryDirectly() {
-        Intent pickIntent = new Intent(Intent.ACTION_PICK);
-        pickIntent.setDataAndType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*");
+        Intent docIntent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        docIntent.addCategory(Intent.CATEGORY_OPENABLE);
+        docIntent.setType("*/*");
+        docIntent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/*"});
         try {
-            mediaPickerLauncher.launch(pickIntent);
+            mediaPickerLauncher.launch(docIntent);
         } catch (Exception e) {
-            Intent docIntent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            docIntent.addCategory(Intent.CATEGORY_OPENABLE);
-            docIntent.setType("*/*");
-            docIntent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/*"});
-            try {
-                mediaPickerLauncher.launch(docIntent);
-            } catch (Exception ex) {
-                pickMedia("*/*");
-            }
+            pickMedia("image/*");
         }
     }
 
@@ -945,7 +951,7 @@ public class MainActivity extends AppCompatActivity {
                         : (mime.startsWith("audio/") ? "object.item.audioItem" : "object.item.videoItem");
                 String dlnaProtocol = "http-get:*:" + mime + ":*";
                 String ext = mime.startsWith("image/") ? ".jpg" : (mime.startsWith("audio/") ? ".mp3" : ".mp4");
-                String streamUrl = "http://" + ip + ":" + MEDIA_PORT + "/media_" + streamSessionId + ext;
+                String streamUrl = "http://" + ip + ":" + activeMediaPort + "/media_" + streamSessionId + ext;
 
                 List<String> candidateUrls = findCandidateControlUrls(connectedTvLocation);
                 String metadataWithDidl = "&lt;DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" " +
@@ -976,10 +982,17 @@ public class MainActivity extends AppCompatActivity {
                             "\"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"",
                             buildSetUriBody(streamUrl, metadataWithDidl));
 
-                    if (uCode == 400) {
+                    if (uCode == 400 || uCode == 500) {
                         uCode = sendSoapRequest(controlUrl,
                                 "\"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"",
                                 buildSetUriBody(streamUrl, ""));
+                    }
+
+                    if (uCode >= 200 && uCode < 300) {
+                        try {
+                            Thread.sleep(250);
+                        } catch (InterruptedException ignored) {
+                        }
                     }
 
                     int pCode = sendSoapRequest(controlUrl,
@@ -991,7 +1004,7 @@ public class MainActivity extends AppCompatActivity {
                         bestPlayStatus = pCode;
                         break;
                     }
-                    if (bestUriStatus == 0 || bestUriStatus == 400) {
+                    if (bestUriStatus == 0 || bestUriStatus == 400 || bestUriStatus == 500) {
                         bestUriStatus = uCode;
                         bestPlayStatus = pCode;
                     }
@@ -1127,22 +1140,29 @@ public class MainActivity extends AppCompatActivity {
 
                 startNsdDiscovery(uniqueEntries);
 
-                String ssdpQuery = "M-SEARCH * HTTP/1.1\r\n" +
-                        "HOST: 239.255.255.250:1900\r\n" +
-                        "MAN: \"ssdp:discover\"\r\n" +
-                        "MX: 2\r\n" +
-                        "ST: upnp:rootdevice\r\n\r\n";
+                String[] searchTargets = {
+                        "upnp:rootdevice",
+                        "urn:schemas-upnp-org:device:MediaRenderer:1",
+                        "urn:schemas-upnp-org:service:AVTransport:1"
+                };
 
                 InetAddress group = InetAddress.getByName("239.255.255.250");
                 socket = new DatagramSocket();
                 socket.setSoTimeout(2500);
 
-                byte[] sendData = ssdpQuery.getBytes();
-                DatagramPacket sendPacket = new DatagramPacket(sendData, sendData.length, group, 1900);
-                socket.send(sendPacket);
+                for (String st : searchTargets) {
+                    String ssdpQuery = "M-SEARCH * HTTP/1.1\r\n" +
+                            "HOST: 239.255.255.250:1900\r\n" +
+                            "MAN: \"ssdp:discover\"\r\n" +
+                            "MX: 2\r\n" +
+                            "ST: " + st + "\r\n\r\n";
+                    byte[] sendData = ssdpQuery.getBytes();
+                    DatagramPacket sendPacket = new DatagramPacket(sendData, sendData.length, group, 1900);
+                    socket.send(sendPacket);
+                }
 
                 long startTime = System.currentTimeMillis();
-                while (System.currentTimeMillis() - startTime < 2600) {
+                while (System.currentTimeMillis() - startTime < 2800) {
                     try {
                         byte[] buf = new byte[2048];
                         DatagramPacket receivePacket = new DatagramPacket(buf, buf.length);
@@ -1150,13 +1170,14 @@ public class MainActivity extends AppCompatActivity {
 
                         String response = new String(receivePacket.getData(), 0, receivePacket.getLength());
                         String location = extractHeader(response, "LOCATION");
-                        String friendlyName = fetchFriendlyName(location);
+                        if (location == null || !location.startsWith("http")) continue;
 
+                        String friendlyName = fetchFriendlyName(location);
                         if (friendlyName == null || friendlyName.trim().isEmpty()) {
                             friendlyName = receivePacket.getAddress().getHostAddress();
                         }
 
-                        uniqueEntries.add(friendlyName.trim() + "\nDLNA / UPnP||" + (location != null ? location : ""));
+                        uniqueEntries.add(friendlyName.trim() + "\nDLNA / UPnP||" + location);
                     } catch (SocketTimeoutException ignored) {
                         break;
                     }
