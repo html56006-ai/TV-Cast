@@ -70,9 +70,9 @@ import java.util.regex.Pattern;
 public class MainActivity extends AppCompatActivity {
 
     private static final int PRIMARY_PORT = 8080;
-    private static final int STREAM_CHUNK_BYTES = 1048576;
+    private static final int STREAM_CHUNK_BYTES = 2097152;
     private static final int SOCKET_READ_BUFFER = 65536;
-    private static final long LOOP_CHECK_INTERVAL_MS = 10000L;
+    private static final long LOOP_CHECK_INTERVAL_MS = 5000L;
 
     private volatile int activeMediaPort = PRIMARY_PORT;
     private volatile String cachedControlUrl = null;
@@ -280,10 +280,41 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    private void useOriginalSafeMedia(String toastMsg) {
-        Uri target = originalMediaUri != null ? originalMediaUri : selectedMediaUri;
+    private void runMp4ConvertProfile(String profileKey, String buttonLabel) {
+        Uri source = originalMediaUri != null ? originalMediaUri : selectedMediaUri;
+        if (source == null) return;
+        Toast.makeText(this, "Converting (" + buttonLabel + ")...", Toast.LENGTH_SHORT).show();
+        executorService.execute(() -> {
+            File outFile = VideoTranscoderHelper.transcodeWithProfile(this, source, profileKey);
+            runOnUiThread(() -> {
+                if (outFile != null && outFile.exists() && outFile.length() > 0) {
+                    Uri outUri = Uri.fromFile(outFile);
+                    selectedMediaUri = outUri;
+                    selectedMediaType = "video/*";
+                    userManuallyStopped = false;
+                    streamSessionId = System.currentTimeMillis();
+                    showCastingBar(outFile.getName());
+                    castSelectedMediaToTv(outUri, outFile.getName());
+                    Toast.makeText(this, buttonLabel + " ready & sent to TV", Toast.LENGTH_SHORT).show();
+                } else {
+                    selectedMediaUri = source;
+                    userManuallyStopped = false;
+                    streamSessionId = System.currentTimeMillis();
+                    String origName = getFileNameFromUri(source);
+                    showCastingBar(origName);
+                    castSelectedMediaToTv(source, origName);
+                    Toast.makeText(this, "Already safe/compatible — streaming cleanly", Toast.LENGTH_SHORT).show();
+                }
+            });
+        });
+    }
+
+    private void triggerUltraAntiDrop(String toastMsg) {
+        Uri target = selectedMediaUri != null ? selectedMediaUri : originalMediaUri;
         if (target == null) return;
-        selectedMediaUri = target;
+        acquireHighPerfWifi();
+        startMediaEngine();
+        userManuallyStopped = false;
         streamSessionId = System.currentTimeMillis();
         String name = getFileNameFromUri(target);
         showCastingBar(name);
@@ -308,12 +339,14 @@ public class MainActivity extends AppCompatActivity {
         tvTitle.setText("Media Controls (" + getFileNameFromUri(selectedMediaUri) + ")");
 
         List<String> actions = new ArrayList<>();
+        actions.add("Convert to MP4 720p (HD Smooth)");
+        actions.add("Convert to MP4 Low / Light (Fast Anti-Buffer)");
+        actions.add("Turbo Anti-Drop Re-Sync (Stream Guard)");
         actions.add("Replay / Play on TV");
         actions.add("Pause on TV");
         actions.add("Loop Media: " + (isLoopEnabled ? "ON (Tap to turn OFF)" : "OFF (Tap to turn ON)"));
         actions.add("Inspect Photo (Zoom / Pan)");
-        actions.add("Full Stream Mode (Original Color & Audio)");
-        actions.add("Fast Re-Sync Stream (Anti-Drop)");
+        actions.add("Play Original Media (Keep Raw Color & Audio)");
 
         ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, actions) {
             @Override
@@ -331,30 +364,37 @@ public class MainActivity extends AppCompatActivity {
 
         listView.setOnItemClickListener((parent, view, position, id) -> {
             if (position == 0) {
+                dialog.dismiss();
+                runMp4ConvertProfile(VideoTranscoderHelper.PROFILE_MP4_720, "MP4 720p");
+            } else if (position == 1) {
+                dialog.dismiss();
+                runMp4ConvertProfile(VideoTranscoderHelper.PROFILE_MP4_LOW, "MP4 Low / Light");
+            } else if (position == 2) {
+                dialog.dismiss();
+                triggerUltraAntiDrop("Turbo Anti-Drop re-sync active");
+            } else if (position == 3) {
                 if (selectedMediaUri != null) {
-                    userManuallyStopped = false;
-                    streamSessionId = System.currentTimeMillis();
-                    castSelectedMediaToTv(selectedMediaUri, getFileNameFromUri(selectedMediaUri));
+                    triggerUltraAntiDrop("Replaying on TV");
                 }
                 dialog.dismiss();
-            } else if (position == 1) {
+            } else if (position == 4) {
                 sendTransportAction("Pause");
                 Toast.makeText(this, "Pause sent to TV", Toast.LENGTH_SHORT).show();
                 dialog.dismiss();
-            } else if (position == 2) {
+            } else if (position == 5) {
                 isLoopEnabled = !isLoopEnabled;
-                actions.set(2, "Loop Media: " + (isLoopEnabled ? "ON (Tap to turn OFF)" : "OFF (Tap to turn ON)"));
+                actions.set(5, "Loop Media: " + (isLoopEnabled ? "ON (Tap to turn OFF)" : "OFF (Tap to turn ON)"));
                 adapter.notifyDataSetChanged();
                 Toast.makeText(this, "Loop " + (isLoopEnabled ? "Enabled" : "Disabled"), Toast.LENGTH_SHORT).show();
-            } else if (position == 3) {
+            } else if (position == 6) {
                 dialog.dismiss();
                 openPhotoZoomDialog();
-            } else if (position == 4) {
+            } else if (position == 7) {
                 dialog.dismiss();
-                useOriginalSafeMedia("Streaming original media (full color & audio)");
-            } else if (position == 5) {
-                dialog.dismiss();
-                useOriginalSafeMedia("Fast re-sync stream started");
+                if (originalMediaUri != null) {
+                    selectedMediaUri = originalMediaUri;
+                    triggerUltraAntiDrop("Original media sent to TV");
+                }
             }
         });
 
