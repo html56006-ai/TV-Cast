@@ -11,6 +11,10 @@ import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.net.Uri;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
@@ -18,6 +22,7 @@ import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
@@ -44,6 +49,7 @@ import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -76,7 +82,7 @@ public class MainActivity extends AppCompatActivity {
 
     private static final int PRIMARY_PORT = 8080;
     private static final int STREAM_CHUNK_BYTES = 4194304;
-    private static final int SOCKET_READ_BUFFER = 131072;
+    private static final int SOCKET_READ_BUFFER = 262144;
     private static final long LOOP_CHECK_INTERVAL_MS = 4000L;
 
     private volatile int activeMediaPort = PRIMARY_PORT;
@@ -215,6 +221,50 @@ public class MainActivity extends AppCompatActivity {
 
         mainHandler.postDelayed(loopMonitorRunnable, LOOP_CHECK_INTERVAL_MS);
         addDeveloperFooter();
+    }
+
+    private void exportPlayStoreIcon512() {
+        executorService.execute(() -> {
+            try {
+                Bitmap icon512 = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888);
+                Canvas canvas = new Canvas(icon512);
+                canvas.drawColor(Color.parseColor("#0B1020"));
+
+                Paint accentPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                accentPaint.setColor(Color.parseColor("#38BDF8"));
+                accentPaint.setStyle(Paint.Style.STROKE);
+                accentPaint.setStrokeWidth(22f);
+                accentPaint.setStrokeCap(Paint.Cap.ROUND);
+
+                canvas.drawRoundRect(new RectF(96f, 128f, 416f, 384f), 36f, 36f, accentPaint);
+
+                Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                fillPaint.setColor(Color.parseColor("#38BDF8"));
+                fillPaint.setStyle(Paint.Style.FILL);
+                canvas.drawCircle(132f, 348f, 18f, fillPaint);
+                canvas.drawArc(new RectF(96f, 276f, 204f, 384f), 270f, 90f, false, accentPaint);
+                canvas.drawArc(new RectF(96f, 204f, 276f, 384f), 270f, 90f, false, accentPaint);
+
+                File dir = getExternalFilesDir(Environment.DIRECTORY_PICTURES);
+                if (dir == null) dir = getFilesDir();
+                if (!dir.exists()) //noinspection ResultOfMethodCallIgnored
+                    dir.mkdirs();
+
+                File outFile = new File(dir, "play_store_icon_512.png");
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    icon512.compress(Bitmap.CompressFormat.PNG, 100, fos);
+                    fos.flush();
+                }
+                icon512.recycle();
+
+                final String savedPath = outFile.getAbsolutePath();
+                runOnUiThread(() -> Toast.makeText(
+                        this, "512x512 Play Icon saved: " + savedPath, Toast.LENGTH_LONG).show());
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(
+                        this, "Could not export 512x512 icon", Toast.LENGTH_SHORT).show());
+            }
+        });
     }
 
     private void verifyAppIntegrity() {
@@ -387,6 +437,7 @@ public class MainActivity extends AppCompatActivity {
         actions.add("Loop Media: " + (isLoopEnabled ? "ON (Tap to turn OFF)" : "OFF (Tap to turn ON)"));
         actions.add("Inspect Photo (Zoom / Pan)");
         actions.add("Play Original Media (Keep Raw Color & Audio)");
+        actions.add("Export 512x512 Play Store Icon PNG");
 
         ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, actions) {
             @Override
@@ -435,6 +486,9 @@ public class MainActivity extends AppCompatActivity {
                     selectedMediaUri = originalMediaUri;
                     triggerUltraAntiDrop("Original media sent to TV");
                 }
+            } else if (position == 8) {
+                dialog.dismiss();
+                exportPlayStoreIcon512();
             }
         });
 
@@ -575,6 +629,20 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception ignored) {
             }
         }
+        if (rawLen <= 0 && isVideo) {
+            try (InputStream counter = getContentResolver().openInputStream(uri)) {
+                if (counter != null) {
+                    long total = 0;
+                    byte[] skipBuf = new byte[SOCKET_READ_BUFFER];
+                    int r;
+                    while ((r = counter.read(skipBuf)) != -1) {
+                        total += r;
+                    }
+                    if (total > 0) return total;
+                }
+            } catch (Exception ignored) {
+            }
+        }
         if (!isVideo) {
             byte[] imgBytes = readAllBytesFromUri(uri);
             if (imgBytes != null && imgBytes.length > 0) {
@@ -619,8 +687,9 @@ public class MainActivity extends AppCompatActivity {
             socket.setSoTimeout(300000);
             socket.setTcpNoDelay(true);
             socket.setSendBufferSize(STREAM_CHUNK_BYTES);
+            socket.setKeepAlive(true);
 
-            try (BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()), SOCKET_READ_BUFFER);
+            try (BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()), 16384);
                  OutputStream rawOut = socket.getOutputStream();
                  BufferedOutputStream out = new BufferedOutputStream(rawOut, STREAM_CHUNK_BYTES)) {
 
@@ -721,12 +790,17 @@ public class MainActivity extends AppCompatActivity {
                             }
                             byte[] buffer = new byte[SOCKET_READ_BUFFER];
                             long remaining = bytesToSend > 0 ? bytesToSend : Long.MAX_VALUE;
+                            int chunksSinceFlush = 0;
                             while (remaining > 0) {
                                 int toRead = (int) Math.min(buffer.length, remaining);
                                 int read = stream.read(buffer, 0, toRead);
                                 if (read == -1) break;
                                 out.write(buffer, 0, read);
-                                out.flush();
+                                chunksSinceFlush++;
+                                if (chunksSinceFlush >= 4) {
+                                    out.flush();
+                                    chunksSinceFlush = 0;
+                                }
                                 if (bytesToSend > 0) {
                                     remaining -= read;
                                 }
