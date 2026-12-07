@@ -75,9 +75,9 @@ import java.util.regex.Pattern;
 public class MainActivity extends AppCompatActivity {
 
     private static final int PRIMARY_PORT = 8080;
-    private static final int STREAM_CHUNK_BYTES = 2097152;
-    private static final int SOCKET_READ_BUFFER = 65536;
-    private static final long LOOP_CHECK_INTERVAL_MS = 5000L;
+    private static final int STREAM_CHUNK_BYTES = 4194304;
+    private static final int SOCKET_READ_BUFFER = 131072;
+    private static final long LOOP_CHECK_INTERVAL_MS = 4000L;
 
     private volatile int activeMediaPort = PRIMARY_PORT;
     private volatile String cachedControlUrl = null;
@@ -721,19 +721,14 @@ public class MainActivity extends AppCompatActivity {
                             }
                             byte[] buffer = new byte[SOCKET_READ_BUFFER];
                             long remaining = bytesToSend > 0 ? bytesToSend : Long.MAX_VALUE;
-                            int chunksBeforeFlush = 0;
                             while (remaining > 0) {
                                 int toRead = (int) Math.min(buffer.length, remaining);
                                 int read = stream.read(buffer, 0, toRead);
                                 if (read == -1) break;
                                 out.write(buffer, 0, read);
+                                out.flush();
                                 if (bytesToSend > 0) {
                                     remaining -= read;
-                                }
-                                chunksBeforeFlush++;
-                                if (chunksBeforeFlush >= 2) {
-                                    out.flush();
-                                    chunksBeforeFlush = 0;
                                 }
                             }
                             out.flush();
@@ -1286,91 +1281,4 @@ public class MainActivity extends AppCompatActivity {
 
     private String fetchFriendlyName(String locationUrl) {
         if (locationUrl == null || !locationUrl.startsWith("http")) return null;
-        try {
-            URL url = new URL(locationUrl);
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(1400);
-            conn.setReadTimeout(1400);
-            BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                sb.append(line);
-            }
-            reader.close();
-            conn.disconnect();
-
-            String xml = sb.toString();
-            int start = xml.indexOf("<friendlyName>");
-            int end = xml.indexOf("</friendlyName>");
-            if (start != -1 && end != -1 && end > start) {
-                return xml.substring(start + "<friendlyName>".length(), end).trim();
-            }
-        } catch (Exception ignored) {
-        }
-        return null;
-    }
-
-    private String getFileNameFromUri(Uri uri) {
-        String result = null;
-        if ("content".equals(uri.getScheme())) {
-            try (Cursor cursor = getContentResolver().query(uri, null, null, null, null)) {
-                if (cursor != null && cursor.moveToFirst()) {
-                    int displayIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                    if (displayIdx != -1) {
-                        result = cursor.getString(displayIdx);
-                    } else {
-                        int mediaIdx = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME);
-                        if (mediaIdx != -1) {
-                            result = cursor.getString(mediaIdx);
-                        }
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-        }
-        if (result == null) {
-            result = uri.getLastPathSegment();
-        }
-        return result != null ? result : "Selected File";
-    }
-
-    private void addDeveloperFooter() {
-        try {
-            View rootView = findViewById(android.R.id.content);
-            if (!(rootView instanceof ViewGroup)) return;
-            ViewGroup contentGroup = (ViewGroup) rootView;
-
-            TextView footerView = new TextView(this);
-            footerView.setText("Copyright © DM Developer");
-            footerView.setTextColor(0x99CBD5E1);
-            footerView.setTextSize(11f);
-            footerView.setGravity(android.view.Gravity.CENTER);
-            footerView.setPadding(16, 8, 16, 18);
-
-            android.widget.FrameLayout.LayoutParams params = new android.widget.FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    android.view.Gravity.BOTTOM
-            );
-            contentGroup.addView(footerView, params);
-        } catch (Exception ignored) {
-        }
-    }
-
-    @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        mainHandler.removeCallbacks(loopMonitorRunnable);
-        stopNsdScan();
-        isServerRunning = false;
-        releaseHighPerfWifi();
-        try {
-            if (mediaServerSocket != null && !mediaServerSocket.isClosed()) {
-                mediaServerSocket.close();
-            }
-        } catch (Exception ignored) {
-        }
-        executorService.shutdownNow();
-    }
-}
+        try
