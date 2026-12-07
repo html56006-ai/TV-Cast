@@ -8,7 +8,6 @@ import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
@@ -57,9 +56,11 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Enumeration;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -68,11 +69,13 @@ import java.util.regex.Pattern;
 
 public class MainActivity extends AppCompatActivity {
 
-    private static final int STREAM_CHUNK_BYTES = 524288;
+    private static final int STREAM_CHUNK_BYTES = 1048576;
     private static final int SOCKET_READ_BUFFER = 65536;
     private static final long LOOP_CHECK_INTERVAL_MS = 8000L;
 
-    private volatile int activeMediaPort = 8080;
+    private volatile int activeMediaPort = 8888;
+    private volatile List<String> cachedControlUrls = new ArrayList<>();
+    private volatile String cachedLocationForUrls = null;
 
     private LinearLayout castStatusBar;
     private ImageView imgCastingThumb;
@@ -238,29 +241,6 @@ public class MainActivity extends AppCompatActivity {
         if (selectedMediaUri != null && !userManuallyStopped && castStatusBar != null) {
             castStatusBar.setVisibility(View.VISIBLE);
         }
-    }
-
-    private String inspectVideoResolution(Uri uri) {
-        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
-        try {
-            retriever.setDataSource(this, uri);
-            String wStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
-            String hStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
-            if (wStr != null && hStr != null) {
-                int w = Integer.parseInt(wStr);
-                int h = Integer.parseInt(hStr);
-                if (w > 0 && h > 0) {
-                    return w + "x" + h;
-                }
-            }
-        } catch (Exception ignored) {
-        } finally {
-            try {
-                retriever.release();
-            } catch (Exception ignored) {
-            }
-        }
-        return null;
     }
 
     private void checkAndReplayIfStopped() {
@@ -478,7 +458,8 @@ public class MainActivity extends AppCompatActivity {
         isServerRunning = true;
         executorService.execute(() -> {
             ServerSocket boundSocket = null;
-            for (int port = 8080; port <= 8090; port++) {
+            int[] candidatePorts = {8888, 8889, 8890, 8080, 8081, 8082};
+            for (int port : candidatePorts) {
                 try {
                     ServerSocket candidate = new ServerSocket(port);
                     candidate.setReuseAddress(true);
@@ -700,7 +681,7 @@ public class MainActivity extends AppCompatActivity {
                                     remaining -= read;
                                 }
                                 chunksBeforeFlush++;
-                                if (chunksBeforeFlush >= 8) {
+                                if (chunksBeforeFlush >= 4) {
                                     out.flush();
                                     chunksBeforeFlush = 0;
                                 }
@@ -851,6 +832,7 @@ public class MainActivity extends AppCompatActivity {
             stopNsdScan();
             connectedTvName = displayDevices.get(position);
             connectedTvLocation = deviceLocations.get(position);
+            cachedLocationForUrls = null;
 
             if (castStatusBar.getVisibility() == View.VISIBLE) {
                 tvCastingTarget.setText(connectedTvName + " • Connected");
@@ -935,14 +917,11 @@ public class MainActivity extends AppCompatActivity {
 
                 String ip = getDeviceLocalIp();
                 String mime = detectMimeType(uri, fileName);
-                boolean isVideo = mime.startsWith("video/");
-                String resolution = isVideo ? inspectVideoResolution(uri) : null;
-                final String resInfo = resolution != null ? " [" + resolution + "]" : "";
 
                 if (ip == null || connectedTvLocation == null || !connectedTvLocation.startsWith("http")) {
                     runOnUiThread(() -> {
                         castStatusBar.setVisibility(View.VISIBLE);
-                        tvCastingTarget.setText(connectedTvName + resInfo + " • Stream Ready");
+                        tvCastingTarget.setText(connectedTvName + " • Stream Ready");
                     });
                     return;
                 }
@@ -990,7 +969,7 @@ public class MainActivity extends AppCompatActivity {
 
                     if (uCode >= 200 && uCode < 300) {
                         try {
-                            Thread.sleep(250);
+                            Thread.sleep(120);
                         } catch (InterruptedException ignored) {
                         }
                     }
@@ -1014,7 +993,7 @@ public class MainActivity extends AppCompatActivity {
                 final int playCodeFinal = bestPlayStatus;
                 runOnUiThread(() -> {
                     castStatusBar.setVisibility(View.VISIBLE);
-                    tvCastingTarget.setText(connectedTvName + resInfo + " • URI:" + codeFinal + " Play:" + playCodeFinal);
+                    tvCastingTarget.setText(connectedTvName + " • URI:" + codeFinal + " Play:" + playCodeFinal);
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
@@ -1026,16 +1005,23 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private List<String> findCandidateControlUrls(String locationUrl) {
+        if (locationUrl != null && locationUrl.equals(cachedLocationForUrls) && !cachedControlUrls.isEmpty()) {
+            return cachedControlUrls;
+        }
         Set<String> candidates = new HashSet<>();
         try {
             URL base = new URL(locationUrl);
-            BufferedReader reader = new BufferedReader(new InputStreamReader(base.openStream()));
+            HttpURLConnection conn = (HttpURLConnection) base.openConnection();
+            conn.setConnectTimeout(2500);
+            conn.setReadTimeout(2500);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
             StringBuilder sb = new StringBuilder();
             String line;
             while ((line = reader.readLine()) != null) {
                 sb.append(line);
             }
             reader.close();
+            conn.disconnect();
 
             String xml = sb.toString();
             Pattern servicePattern = Pattern.compile("(?is)<service\\b[^>]*>.*?</service>");
@@ -1064,15 +1050,20 @@ public class MainActivity extends AppCompatActivity {
             }
         } catch (Exception ignored) {
         }
-        return new ArrayList<>(candidates);
+        List<String> result = new ArrayList<>(candidates);
+        if (!result.isEmpty()) {
+            cachedLocationForUrls = locationUrl;
+            cachedControlUrls = result;
+        }
+        return result;
     }
 
     private int sendSoapRequest(String controlUrl, String soapAction, String body) throws Exception {
         URL url = new URL(controlUrl);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(6000);
-        conn.setReadTimeout(6000);
+        conn.setConnectTimeout(3500);
+        conn.setReadTimeout(3500);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"");
         conn.setRequestProperty("SOAPACTION", soapAction);
@@ -1090,8 +1081,8 @@ public class MainActivity extends AppCompatActivity {
         URL url = new URL(controlUrl);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(6000);
-        conn.setReadTimeout(6000);
+        conn.setConnectTimeout(3500);
+        conn.setReadTimeout(3500);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"");
         conn.setRequestProperty("SOAPACTION", soapAction);
@@ -1126,7 +1117,8 @@ public class MainActivity extends AppCompatActivity {
 
     private void discoverSmartDevices(ScanCallback callback) {
         executorService.execute(() -> {
-            Set<String> uniqueEntries = new HashSet<>();
+            Map<String, String> locationToEntry = new HashMap<>();
+            Set<String> nsdEntries = new HashSet<>();
             WifiManager.MulticastLock multicastLock = null;
             DatagramSocket socket = null;
 
@@ -1138,23 +1130,22 @@ public class MainActivity extends AppCompatActivity {
                     multicastLock.acquire();
                 }
 
-                startNsdDiscovery(uniqueEntries);
+                startNsdDiscovery(nsdEntries);
 
                 String[] searchTargets = {
                         "upnp:rootdevice",
-                        "urn:schemas-upnp-org:device:MediaRenderer:1",
-                        "urn:schemas-upnp-org:service:AVTransport:1"
+                        "urn:schemas-upnp-org:device:MediaRenderer:1"
                 };
 
                 InetAddress group = InetAddress.getByName("239.255.255.250");
                 socket = new DatagramSocket();
-                socket.setSoTimeout(2500);
+                socket.setSoTimeout(1600);
 
                 for (String st : searchTargets) {
                     String ssdpQuery = "M-SEARCH * HTTP/1.1\r\n" +
                             "HOST: 239.255.255.250:1900\r\n" +
                             "MAN: \"ssdp:discover\"\r\n" +
-                            "MX: 2\r\n" +
+                            "MX: 1\r\n" +
                             "ST: " + st + "\r\n\r\n";
                     byte[] sendData = ssdpQuery.getBytes();
                     DatagramPacket sendPacket = new DatagramPacket(sendData, sendData.length, group, 1900);
@@ -1162,7 +1153,7 @@ public class MainActivity extends AppCompatActivity {
                 }
 
                 long startTime = System.currentTimeMillis();
-                while (System.currentTimeMillis() - startTime < 2800) {
+                while (System.currentTimeMillis() - startTime < 1700) {
                     try {
                         byte[] buf = new byte[2048];
                         DatagramPacket receivePacket = new DatagramPacket(buf, buf.length);
@@ -1171,13 +1162,15 @@ public class MainActivity extends AppCompatActivity {
                         String response = new String(receivePacket.getData(), 0, receivePacket.getLength());
                         String location = extractHeader(response, "LOCATION");
                         if (location == null || !location.startsWith("http")) continue;
+                        if (locationToEntry.containsKey(location)) continue;
+
+                        String fallbackHost = receivePacket.getAddress().getHostAddress();
+                        locationToEntry.put(location, fallbackHost + "\nDLNA / UPnP||" + location);
 
                         String friendlyName = fetchFriendlyName(location);
-                        if (friendlyName == null || friendlyName.trim().isEmpty()) {
-                            friendlyName = receivePacket.getAddress().getHostAddress();
+                        if (friendlyName != null && !friendlyName.trim().isEmpty()) {
+                            locationToEntry.put(location, friendlyName.trim() + "\nDLNA / UPnP||" + location);
                         }
-
-                        uniqueEntries.add(friendlyName.trim() + "\nDLNA / UPnP||" + location);
                     } catch (SocketTimeoutException ignored) {
                         break;
                     }
@@ -1192,7 +1185,9 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
 
-            callback.onScanComplete(new ArrayList<>(uniqueEntries));
+            List<String> combined = new ArrayList<>(locationToEntry.values());
+            combined.addAll(nsdEntries);
+            callback.onScanComplete(combined);
         });
     }
 
@@ -1251,13 +1246,17 @@ public class MainActivity extends AppCompatActivity {
         if (locationUrl == null || !locationUrl.startsWith("http")) return null;
         try {
             URL url = new URL(locationUrl);
-            BufferedReader reader = new BufferedReader(new InputStreamReader(url.openStream()));
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(1500);
+            conn.setReadTimeout(1500);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
             StringBuilder sb = new StringBuilder();
             String line;
             while ((line = reader.readLine()) != null) {
                 sb.append(line);
             }
             reader.close();
+            conn.disconnect();
 
             String xml = sb.toString();
             int start = xml.indexOf("<friendlyName>");
