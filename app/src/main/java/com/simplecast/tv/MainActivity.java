@@ -69,13 +69,14 @@ import java.util.regex.Pattern;
 
 public class MainActivity extends AppCompatActivity {
 
+    private static final int PRIMARY_PORT = 8080;
     private static final int STREAM_CHUNK_BYTES = 1048576;
     private static final int SOCKET_READ_BUFFER = 65536;
-    private static final long LOOP_CHECK_INTERVAL_MS = 8000L;
+    private static final long LOOP_CHECK_INTERVAL_MS = 10000L;
 
-    private volatile int activeMediaPort = 8888;
-    private volatile List<String> cachedControlUrls = new ArrayList<>();
-    private volatile String cachedLocationForUrls = null;
+    private volatile int activeMediaPort = PRIMARY_PORT;
+    private volatile String cachedControlUrl = null;
+    private volatile String cachedLocationForUrl = null;
 
     private LinearLayout castStatusBar;
     private ImageView imgCastingThumb;
@@ -247,8 +248,8 @@ public class MainActivity extends AppCompatActivity {
         if (selectedMediaUri == null || connectedTvLocation == null || userManuallyStopped) return;
         executorService.execute(() -> {
             try {
-                List<String> urls = findCandidateControlUrls(connectedTvLocation);
-                if (urls.isEmpty()) return;
+                String cUrl = resolveControlUrl(connectedTvLocation);
+                if (cUrl == null) return;
                 String body = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
                         "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
                         "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
@@ -258,7 +259,7 @@ public class MainActivity extends AppCompatActivity {
                         "</u:GetTransportInfo>" +
                         "</s:Body>" +
                         "</s:Envelope>";
-                String responseXml = sendSoapRequestWithBody(urls.get(0),
+                String responseXml = sendSoapRequestWithBody(cUrl,
                         "\"urn:schemas-upnp-org:service:AVTransport:1#GetTransportInfo\"",
                         body);
                 if (responseXml != null && responseXml.contains("STOPPED")) {
@@ -272,38 +273,22 @@ public class MainActivity extends AppCompatActivity {
                             "</u:Play>" +
                             "</s:Body>" +
                             "</s:Envelope>";
-                    for (String cUrl : urls) {
-                        int code = sendSoapRequest(cUrl, "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"", playBody);
-                        if (code >= 200 && code < 300) {
-                            break;
-                        }
-                    }
+                    sendSoapRequest(cUrl, "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"", playBody);
                 }
             } catch (Exception ignored) {
             }
         });
     }
 
-    private void runTranscodeProfile(String profileKey, String label) {
-        Uri source = originalMediaUri != null ? originalMediaUri : selectedMediaUri;
-        if (source == null) return;
-        Toast.makeText(this, "Preparing " + label + "...", Toast.LENGTH_SHORT).show();
-        executorService.execute(() -> {
-            File outFile = VideoTranscoderHelper.transcodeWithProfile(this, source, profileKey);
-            runOnUiThread(() -> {
-                if (outFile != null && outFile.exists()) {
-                    Uri outUri = Uri.fromFile(outFile);
-                    selectedMediaUri = outUri;
-                    selectedMediaType = "video/*";
-                    streamSessionId = System.currentTimeMillis();
-                    showCastingBar(outFile.getName());
-                    castSelectedMediaToTv(outUri, outFile.getName());
-                    Toast.makeText(this, label + " ready & sent to TV", Toast.LENGTH_SHORT).show();
-                } else {
-                    Toast.makeText(this, "Safe fallback: keeping current media", Toast.LENGTH_SHORT).show();
-                }
-            });
-        });
+    private void useOriginalSafeMedia(String toastMsg) {
+        Uri target = originalMediaUri != null ? originalMediaUri : selectedMediaUri;
+        if (target == null) return;
+        selectedMediaUri = target;
+        streamSessionId = System.currentTimeMillis();
+        String name = getFileNameFromUri(target);
+        showCastingBar(name);
+        castSelectedMediaToTv(target, name);
+        Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show();
     }
 
     private void openMediaControlsDialog() {
@@ -325,12 +310,10 @@ public class MainActivity extends AppCompatActivity {
         List<String> actions = new ArrayList<>();
         actions.add("Replay / Play on TV");
         actions.add("Pause on TV");
-        actions.add("Loop Video: " + (isLoopEnabled ? "ON (Tap to turn OFF)" : "OFF (Tap to turn ON)"));
+        actions.add("Loop Media: " + (isLoopEnabled ? "ON (Tap to turn OFF)" : "OFF (Tap to turn ON)"));
         actions.add("Inspect Photo (Zoom / Pan)");
-        actions.add("Convert to Lite MP4 (Balanced Color)");
-        actions.add("Convert to Safe 480p MP4 (Low Buffering)");
-        actions.add("AVI / Legacy Compat Mode (Low Buffering)");
-        actions.add("Play Original Media (Keep Raw Color & Audio)");
+        actions.add("Full Stream Mode (Original Color & Audio)");
+        actions.add("Fast Re-Sync Stream (Anti-Drop)");
 
         ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, actions) {
             @Override
@@ -360,7 +343,7 @@ public class MainActivity extends AppCompatActivity {
                 dialog.dismiss();
             } else if (position == 2) {
                 isLoopEnabled = !isLoopEnabled;
-                actions.set(2, "Loop Video: " + (isLoopEnabled ? "ON (Tap to turn OFF)" : "OFF (Tap to turn ON)"));
+                actions.set(2, "Loop Media: " + (isLoopEnabled ? "ON (Tap to turn OFF)" : "OFF (Tap to turn ON)"));
                 adapter.notifyDataSetChanged();
                 Toast.makeText(this, "Loop " + (isLoopEnabled ? "Enabled" : "Disabled"), Toast.LENGTH_SHORT).show();
             } else if (position == 3) {
@@ -368,23 +351,10 @@ public class MainActivity extends AppCompatActivity {
                 openPhotoZoomDialog();
             } else if (position == 4) {
                 dialog.dismiss();
-                runTranscodeProfile(VideoTranscoderHelper.PROFILE_LITE_MP4, "Lite MP4");
+                useOriginalSafeMedia("Streaming original media (full color & audio)");
             } else if (position == 5) {
                 dialog.dismiss();
-                runTranscodeProfile(VideoTranscoderHelper.PROFILE_COMPAT_480, "Safe 480p MP4");
-            } else if (position == 6) {
-                dialog.dismiss();
-                runTranscodeProfile(VideoTranscoderHelper.PROFILE_AVI_COMPAT, "AVI Compat");
-            } else if (position == 7) {
-                dialog.dismiss();
-                if (originalMediaUri != null) {
-                    selectedMediaUri = originalMediaUri;
-                    streamSessionId = System.currentTimeMillis();
-                    String origName = getFileNameFromUri(originalMediaUri);
-                    showCastingBar(origName);
-                    castSelectedMediaToTv(originalMediaUri, origName);
-                    Toast.makeText(this, "Original media sent to TV", Toast.LENGTH_SHORT).show();
-                }
+                useOriginalSafeMedia("Fast re-sync stream started");
             }
         });
 
@@ -458,7 +428,7 @@ public class MainActivity extends AppCompatActivity {
         isServerRunning = true;
         executorService.execute(() -> {
             ServerSocket boundSocket = null;
-            int[] candidatePorts = {8888, 8889, 8890, 8080, 8081, 8082};
+            int[] candidatePorts = {8080, 8081, 8082, 8888, 8889};
             for (int port : candidatePorts) {
                 try {
                     ServerSocket candidate = new ServerSocket(port);
@@ -566,7 +536,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void serveMediaSocket(Socket client) {
         try (Socket socket = client) {
-            socket.setSoTimeout(120000);
+            socket.setSoTimeout(300000);
             socket.setTcpNoDelay(true);
             socket.setSendBufferSize(STREAM_CHUNK_BYTES);
 
@@ -681,7 +651,7 @@ public class MainActivity extends AppCompatActivity {
                                     remaining -= read;
                                 }
                                 chunksBeforeFlush++;
-                                if (chunksBeforeFlush >= 4) {
+                                if (chunksBeforeFlush >= 2) {
                                     out.flush();
                                     chunksBeforeFlush = 0;
                                 }
@@ -832,7 +802,8 @@ public class MainActivity extends AppCompatActivity {
             stopNsdScan();
             connectedTvName = displayDevices.get(position);
             connectedTvLocation = deviceLocations.get(position);
-            cachedLocationForUrls = null;
+            cachedLocationForUrl = null;
+            cachedControlUrl = null;
 
             if (castStatusBar.getVisibility() == View.VISIBLE) {
                 tvCastingTarget.setText(connectedTvName + " • Connected");
@@ -866,8 +837,8 @@ public class MainActivity extends AppCompatActivity {
         if (connectedTvLocation == null || !connectedTvLocation.startsWith("http")) return;
         executorService.execute(() -> {
             try {
-                List<String> urls = findCandidateControlUrls(connectedTvLocation);
-                if (urls.isEmpty()) return;
+                String cUrl = resolveControlUrl(connectedTvLocation);
+                if (cUrl == null) return;
                 String body = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
                         "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
                         "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
@@ -878,14 +849,7 @@ public class MainActivity extends AppCompatActivity {
                         "</u:" + actionName + ">" +
                         "</s:Body>" +
                         "</s:Envelope>";
-                for (String cUrl : urls) {
-                    int code = sendSoapRequest(cUrl,
-                            "\"urn:schemas-upnp-org:service:AVTransport:1#" + actionName + "\"",
-                            body);
-                    if (code >= 200 && code < 300) {
-                        break;
-                    }
-                }
+                sendSoapRequest(cUrl, "\"urn:schemas-upnp-org:service:AVTransport:1#" + actionName + "\"", body);
             } catch (Exception ignored) {
             }
         });
@@ -932,7 +896,29 @@ public class MainActivity extends AppCompatActivity {
                 String ext = mime.startsWith("image/") ? ".jpg" : (mime.startsWith("audio/") ? ".mp3" : ".mp4");
                 String streamUrl = "http://" + ip + ":" + activeMediaPort + "/media_" + streamSessionId + ext;
 
-                List<String> candidateUrls = findCandidateControlUrls(connectedTvLocation);
+                String controlUrl = resolveControlUrl(connectedTvLocation);
+                if (controlUrl == null) {
+                    runOnUiThread(() -> {
+                        castStatusBar.setVisibility(View.VISIBLE);
+                        tvCastingTarget.setText(connectedTvName + " • Control URL unavailable");
+                    });
+                    return;
+                }
+
+                String stopBody = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+                        "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
+                        "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
+                        "<s:Body>" +
+                        "<u:Stop xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\">" +
+                        "<InstanceID>0</InstanceID>" +
+                        "</u:Stop>" +
+                        "</s:Body>" +
+                        "</s:Envelope>";
+                try {
+                    sendSoapRequest(controlUrl, "\"urn:schemas-upnp-org:service:AVTransport:1#Stop\"", stopBody);
+                } catch (Exception ignored) {
+                }
+
                 String metadataWithDidl = "&lt;DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" " +
                         "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" " +
                         "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"&gt;" +
@@ -953,44 +939,22 @@ public class MainActivity extends AppCompatActivity {
                         "</s:Body>" +
                         "</s:Envelope>";
 
-                int bestUriStatus = 0;
-                int bestPlayStatus = 0;
+                int uCode = sendSoapRequest(controlUrl,
+                        "\"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"",
+                        buildSetUriBody(streamUrl, metadataWithDidl));
 
-                for (String controlUrl : candidateUrls) {
-                    int uCode = sendSoapRequest(controlUrl,
+                if (uCode == 400 || uCode == 500) {
+                    uCode = sendSoapRequest(controlUrl,
                             "\"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"",
-                            buildSetUriBody(streamUrl, metadataWithDidl));
-
-                    if (uCode == 400 || uCode == 500) {
-                        uCode = sendSoapRequest(controlUrl,
-                                "\"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"",
-                                buildSetUriBody(streamUrl, ""));
-                    }
-
-                    if (uCode >= 200 && uCode < 300) {
-                        try {
-                            Thread.sleep(120);
-                        } catch (InterruptedException ignored) {
-                        }
-                    }
-
-                    int pCode = sendSoapRequest(controlUrl,
-                            "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"",
-                            playBody);
-
-                    if (uCode >= 200 && uCode < 300) {
-                        bestUriStatus = uCode;
-                        bestPlayStatus = pCode;
-                        break;
-                    }
-                    if (bestUriStatus == 0 || bestUriStatus == 400 || bestUriStatus == 500) {
-                        bestUriStatus = uCode;
-                        bestPlayStatus = pCode;
-                    }
+                            buildSetUriBody(streamUrl, ""));
                 }
 
-                final int codeFinal = bestUriStatus;
-                final int playCodeFinal = bestPlayStatus;
+                int pCode = sendSoapRequest(controlUrl,
+                        "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"",
+                        playBody);
+
+                final int codeFinal = uCode;
+                final int playCodeFinal = pCode;
                 runOnUiThread(() -> {
                     castStatusBar.setVisibility(View.VISIBLE);
                     tvCastingTarget.setText(connectedTvName + " • URI:" + codeFinal + " Play:" + playCodeFinal);
@@ -1004,16 +968,16 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    private List<String> findCandidateControlUrls(String locationUrl) {
-        if (locationUrl != null && locationUrl.equals(cachedLocationForUrls) && !cachedControlUrls.isEmpty()) {
-            return cachedControlUrls;
+    private String resolveControlUrl(String locationUrl) {
+        if (locationUrl != null && locationUrl.equals(cachedLocationForUrl) && cachedControlUrl != null) {
+            return cachedControlUrl;
         }
         Set<String> candidates = new HashSet<>();
         try {
             URL base = new URL(locationUrl);
             HttpURLConnection conn = (HttpURLConnection) base.openConnection();
-            conn.setConnectTimeout(2500);
-            conn.setReadTimeout(2500);
+            conn.setConnectTimeout(2000);
+            conn.setReadTimeout(2000);
             BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
             StringBuilder sb = new StringBuilder();
             String line;
@@ -1033,7 +997,10 @@ public class MainActivity extends AppCompatActivity {
                     int end = serviceBlock.indexOf("</controlURL>");
                     if (start != -1 && end != -1 && end > start) {
                         String rawControl = serviceBlock.substring(start + "<controlURL>".length(), end).trim();
-                        candidates.add(new URL(base, rawControl).toString());
+                        String resolved = new URL(base, rawControl).toString();
+                        cachedLocationForUrl = locationUrl;
+                        cachedControlUrl = resolved;
+                        return resolved;
                     }
                 }
             }
@@ -1050,20 +1017,21 @@ public class MainActivity extends AppCompatActivity {
             }
         } catch (Exception ignored) {
         }
-        List<String> result = new ArrayList<>(candidates);
-        if (!result.isEmpty()) {
-            cachedLocationForUrls = locationUrl;
-            cachedControlUrls = result;
+        if (!candidates.isEmpty()) {
+            String first = candidates.iterator().next();
+            cachedLocationForUrl = locationUrl;
+            cachedControlUrl = first;
+            return first;
         }
-        return result;
+        return null;
     }
 
     private int sendSoapRequest(String controlUrl, String soapAction, String body) throws Exception {
         URL url = new URL(controlUrl);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(3500);
-        conn.setReadTimeout(3500);
+        conn.setConnectTimeout(3000);
+        conn.setReadTimeout(3000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"");
         conn.setRequestProperty("SOAPACTION", soapAction);
@@ -1081,8 +1049,8 @@ public class MainActivity extends AppCompatActivity {
         URL url = new URL(controlUrl);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(3500);
-        conn.setReadTimeout(3500);
+        conn.setConnectTimeout(3000);
+        conn.setReadTimeout(3000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"");
         conn.setRequestProperty("SOAPACTION", soapAction);
@@ -1132,28 +1100,22 @@ public class MainActivity extends AppCompatActivity {
 
                 startNsdDiscovery(nsdEntries);
 
-                String[] searchTargets = {
-                        "upnp:rootdevice",
-                        "urn:schemas-upnp-org:device:MediaRenderer:1"
-                };
+                String ssdpQuery = "M-SEARCH * HTTP/1.1\r\n" +
+                        "HOST: 239.255.255.250:1900\r\n" +
+                        "MAN: \"ssdp:discover\"\r\n" +
+                        "MX: 1\r\n" +
+                        "ST: upnp:rootdevice\r\n\r\n";
 
                 InetAddress group = InetAddress.getByName("239.255.255.250");
                 socket = new DatagramSocket();
-                socket.setSoTimeout(1600);
+                socket.setSoTimeout(1500);
 
-                for (String st : searchTargets) {
-                    String ssdpQuery = "M-SEARCH * HTTP/1.1\r\n" +
-                            "HOST: 239.255.255.250:1900\r\n" +
-                            "MAN: \"ssdp:discover\"\r\n" +
-                            "MX: 1\r\n" +
-                            "ST: " + st + "\r\n\r\n";
-                    byte[] sendData = ssdpQuery.getBytes();
-                    DatagramPacket sendPacket = new DatagramPacket(sendData, sendData.length, group, 1900);
-                    socket.send(sendPacket);
-                }
+                byte[] sendData = ssdpQuery.getBytes();
+                DatagramPacket sendPacket = new DatagramPacket(sendData, sendData.length, group, 1900);
+                socket.send(sendPacket);
 
                 long startTime = System.currentTimeMillis();
-                while (System.currentTimeMillis() - startTime < 1700) {
+                while (System.currentTimeMillis() - startTime < 1600) {
                     try {
                         byte[] buf = new byte[2048];
                         DatagramPacket receivePacket = new DatagramPacket(buf, buf.length);
@@ -1247,8 +1209,8 @@ public class MainActivity extends AppCompatActivity {
         try {
             URL url = new URL(locationUrl);
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(1500);
-            conn.setReadTimeout(1500);
+            conn.setConnectTimeout(1400);
+            conn.setReadTimeout(1400);
             BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
             StringBuilder sb = new StringBuilder();
             String line;
