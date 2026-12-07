@@ -13,12 +13,18 @@ import java.nio.ByteBuffer;
 
 public class VideoTranscoderHelper {
 
-    public static final String PROFILE_LITE_MP4 = "lite";
-    public static final String PROFILE_COMPAT_480 = "compat480";
-    public static final String PROFILE_AVI_COMPAT = "avi_compat";
+    public static final String PROFILE_MP4_720 = "mp4_720";
+    public static final String PROFILE_MP4_LOW = "mp4_low";
+    public static final String PROFILE_LITE_MP4 = PROFILE_MP4_720;
+    public static final String PROFILE_COMPAT_480 = PROFILE_MP4_LOW;
+    public static final String PROFILE_AVI_COMPAT = PROFILE_MP4_LOW;
 
-    public static File transcodeToLiteMp4(Context context, Uri sourceUri) {
-        return transcodeWithProfile(context, sourceUri, PROFILE_LITE_MP4);
+    public static File transcodeToMp4720(Context context, Uri sourceUri) {
+        return transcodeWithProfile(context, sourceUri, PROFILE_MP4_720);
+    }
+
+    public static File transcodeToMp4Low(Context context, Uri sourceUri) {
+        return transcodeWithProfile(context, sourceUri, PROFILE_MP4_LOW);
     }
 
     public static File transcodeWithProfile(Context context, Uri sourceUri, String profile) {
@@ -62,24 +68,25 @@ public class VideoTranscoderHelper {
             int rotation = videoFormat.containsKey(MediaFormat.KEY_ROTATION)
                     ? videoFormat.getInteger(MediaFormat.KEY_ROTATION) : 0;
 
-            boolean isAviCompat = PROFILE_AVI_COMPAT.equals(profile);
-            boolean is480Compat = PROFILE_COMPAT_480.equals(profile);
-
-            int maxDimAllowed = isAviCompat ? 426 : (is480Compat ? 480 : 720);
+            boolean isLowProfile = PROFILE_MP4_LOW.equals(profile);
+            int maxDimAllowed = isLowProfile ? 480 : 720;
             int currentMaxDim = Math.max(srcWidth, srcHeight);
+
+            String inputMime = videoFormat.getString(MediaFormat.KEY_MIME);
+            if (MediaFormat.MIMETYPE_VIDEO_AVC.equals(inputMime) && currentMaxDim <= maxDimAllowed) {
+                return null;
+            }
 
             float scale = currentMaxDim > maxDimAllowed ? ((float) maxDimAllowed / currentMaxDim) : 1.0f;
             int targetWidth = Math.round(srcWidth * scale);
             int targetHeight = Math.round(srcHeight * scale);
             if (targetWidth % 2 != 0) targetWidth--;
             if (targetHeight % 2 != 0) targetHeight--;
-            if (targetWidth < 16) targetWidth = 426;
-            if (targetHeight < 16) targetHeight = 240;
+            if (targetWidth < 16) targetWidth = isLowProfile ? 480 : 720;
+            if (targetHeight < 16) targetHeight = isLowProfile ? 270 : 400;
 
-            int targetBitrate = isAviCompat ? 650000 : (is480Compat ? 850000 : 1400000);
-            int targetFps = isAviCompat ? 20 : 24;
-
-            String inputMime = videoFormat.getString(MediaFormat.KEY_MIME);
+            int targetBitrate = isLowProfile ? 800000 : 1600000;
+            int targetFps = isLowProfile ? 24 : 25;
 
             MediaFormat encFormat = MediaFormat.createVideoFormat(
                     MediaFormat.MIMETYPE_VIDEO_AVC, targetWidth, targetHeight);
@@ -112,7 +119,7 @@ public class VideoTranscoderHelper {
                 //noinspection ResultOfMethodCallIgnored
                 cacheDir.mkdirs();
             }
-            tempFile = new File(cacheDir, "fast_" + profile + "_" + System.currentTimeMillis() + ".mp4");
+            tempFile = new File(cacheDir, profile + "_" + System.currentTimeMillis() + ".mp4");
             muxer = new MediaMuxer(tempFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             if (rotation == 0 || rotation == 90 || rotation == 180 || rotation == 270) {
                 muxer.setOrientationHint(rotation);
@@ -166,13 +173,13 @@ public class VideoTranscoderHelper {
                                     encInBuf.clear();
                                     boolean ok = writeNormalizedFrame(
                                             decOut, info, decFmt, encInBuf, targetWidth, targetHeight);
-                                    if (ok && encInBuf.position() > 0) {
-                                        long pts = info.presentationTimeUs >= 0 ? info.presentationTimeUs : lastPtsUs;
-                                        lastPtsUs = pts;
-                                        encoder.queueInputBuffer(encIn, 0, encInBuf.position(), pts, 0);
-                                    } else {
-                                        encoder.queueInputBuffer(encIn, 0, 0, lastPtsUs, 0);
+                                    if (!ok) {
+                                        cleanupPartialFile(tempFile);
+                                        return null;
                                     }
+                                    long pts = info.presentationTimeUs >= 0 ? info.presentationTimeUs : lastPtsUs;
+                                    lastPtsUs = pts;
+                                    encoder.queueInputBuffer(encIn, 0, encInBuf.position(), pts, 0);
                                 }
                             }
                         }
