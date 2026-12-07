@@ -81,6 +81,7 @@ public class MainActivity extends AppCompatActivity {
     private String connectedTvName = null;
     private String connectedTvLocation = null;
     private Uri selectedMediaUri = null;
+    private Uri originalMediaUri = null;
     private String selectedMediaType = null;
     private boolean isLoopEnabled = false;
     private volatile boolean userManuallyStopped = false;
@@ -117,6 +118,7 @@ public class MainActivity extends AppCompatActivity {
                         }
                         userManuallyStopped = false;
                         streamSessionId = System.currentTimeMillis();
+                        originalMediaUri = uri;
                         selectedMediaUri = uri;
                         String fileName = getFileNameFromUri(uri);
                         showCastingBar(fileName);
@@ -301,6 +303,28 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    private void runTranscodeProfile(String profileKey, String label) {
+        Uri source = originalMediaUri != null ? originalMediaUri : selectedMediaUri;
+        if (source == null) return;
+        Toast.makeText(this, "Preparing " + label + "...", Toast.LENGTH_SHORT).show();
+        executorService.execute(() -> {
+            File outFile = VideoTranscoderHelper.transcodeWithProfile(this, source, profileKey);
+            runOnUiThread(() -> {
+                if (outFile != null && outFile.exists()) {
+                    Uri outUri = Uri.fromFile(outFile);
+                    selectedMediaUri = outUri;
+                    selectedMediaType = "video/*";
+                    streamSessionId = System.currentTimeMillis();
+                    showCastingBar(outFile.getName());
+                    castSelectedMediaToTv(outUri, outFile.getName());
+                    Toast.makeText(this, label + " ready & sent to TV", Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(this, "Safe fallback: keeping current media", Toast.LENGTH_SHORT).show();
+                }
+            });
+        });
+    }
+
     private void openMediaControlsDialog() {
         AlertDialog.Builder builder = new AlertDialog.Builder(this);
         View dialogView = LayoutInflater.from(this).inflate(R.layout.dialog_cast_to, null);
@@ -322,7 +346,10 @@ public class MainActivity extends AppCompatActivity {
         actions.add("Pause on TV");
         actions.add("Loop Video: " + (isLoopEnabled ? "ON (Tap to turn OFF)" : "OFF (Tap to turn ON)"));
         actions.add("Inspect Photo (Zoom / Pan)");
-        actions.add("Convert to Lite MP4 (Low Buffering)");
+        actions.add("Convert to Lite MP4 (Balanced Color)");
+        actions.add("Convert to Safe 480p MP4 (Low Buffering)");
+        actions.add("AVI / Legacy Compat Mode (Low Buffering)");
+        actions.add("Play Original Media (Keep Raw Color & Audio)");
 
         ArrayAdapter<String> adapter = new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, actions) {
             @Override
@@ -358,25 +385,23 @@ public class MainActivity extends AppCompatActivity {
                 dialog.dismiss();
                 openPhotoZoomDialog();
             } else if (position == 4) {
-                if (selectedMediaUri != null) {
-                    dialog.dismiss();
-                    Toast.makeText(this, "Converting video to Lite MP4...", Toast.LENGTH_SHORT).show();
-                    executorService.execute(() -> {
-                        File liteFile = VideoTranscoderHelper.transcodeToLiteMp4(this, selectedMediaUri);
-                        runOnUiThread(() -> {
-                            if (liteFile != null && liteFile.exists()) {
-                                Uri liteUri = Uri.fromFile(liteFile);
-                                selectedMediaUri = liteUri;
-                                selectedMediaType = "video/*";
-                                streamSessionId = System.currentTimeMillis();
-                                showCastingBar(liteFile.getName());
-                                castSelectedMediaToTv(liteUri, liteFile.getName());
-                                Toast.makeText(this, "Lite MP4 ready & sent to TV", Toast.LENGTH_SHORT).show();
-                            } else {
-                                Toast.makeText(this, "Could not transcode this format; playing original", Toast.LENGTH_SHORT).show();
-                            }
-                        });
-                    });
+                dialog.dismiss();
+                runTranscodeProfile(VideoTranscoderHelper.PROFILE_LITE_MP4, "Lite MP4");
+            } else if (position == 5) {
+                dialog.dismiss();
+                runTranscodeProfile(VideoTranscoderHelper.PROFILE_COMPAT_480, "Safe 480p MP4");
+            } else if (position == 6) {
+                dialog.dismiss();
+                runTranscodeProfile(VideoTranscoderHelper.PROFILE_AVI_COMPAT, "AVI Compat");
+            } else if (position == 7) {
+                dialog.dismiss();
+                if (originalMediaUri != null) {
+                    selectedMediaUri = originalMediaUri;
+                    streamSessionId = System.currentTimeMillis();
+                    String origName = getFileNameFromUri(originalMediaUri);
+                    showCastingBar(origName);
+                    castSelectedMediaToTv(originalMediaUri, origName);
+                    Toast.makeText(this, "Original media sent to TV", Toast.LENGTH_SHORT).show();
                 }
             }
         });
